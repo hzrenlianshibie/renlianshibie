@@ -1,0 +1,8 @@
+# 已具备（不要在已有环境里重复装，版本对齐即可）
+opencv-python>=4.9
+numpy>=2.0
+pillow>=10
+
+# 需要安装
+fastapi>=0.115
+uvicorn[standard]>=0.30

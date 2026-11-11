@@ -1,0 +1,33 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 测试集与模型不进仓库（体积大、含人脸）
+data/test/*
+!data/test/.gitkeep
+models/*.onnx
+!models/.gitkeep
+
+# 服务端运行时产物
+*.db
+*.sqlite3
+*.db-journal
+server/static/*.csv
+
+# 系统
+.DS_Store
+Thumbs.db
+~$*
+
+# 一次性脚本与中间产物
+_work/
+
+# 运行产物
+outputs/
+
+# 固件编译产物（会很大，且每次编译都变）
+firmware/build/
+firmware/managed_components/
+firmware/sdkconfig
+firmware/sdkconfig.old

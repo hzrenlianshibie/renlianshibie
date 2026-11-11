@@ -1,0 +1,28 @@
+menu "考勤机配置"
+
+    config CAM_WIFI_SSID
+        string "WiFi 名称 (SSID)"
+        default "your-ssid"
+        help
+            2.4G 的 WiFi。ESP32 不支持 5G 专网。
+            校园网如果要点网页同意才能上网，这台设备连上了也没用。
+
+    config CAM_WIFI_PASSWORD
+        string "WiFi 密码"
+        default "your-password"
+
+    config CAM_SERVER_URL
+        string "识别接口地址"
+        default "http://192.168.1.100:8000/api/v1/recognize"
+        help
+            填到 /api/v1/recognize 为止。
+            局域网：http://<电脑IP>:8000/api/v1/recognize
+            公网：https://<域名>/api/v1/recognize（需要改代码支持 TLS）
+
+    config CAM_DEVICE_ID
+        string "设备编号"
+        default "cam-01"
+        help
+            上报时带上的设备标识，和 docs/api.md 里的 device_id 一致。
+
+endmenu
