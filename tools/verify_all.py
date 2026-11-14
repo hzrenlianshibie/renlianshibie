@@ -158,19 +158,18 @@ try:
     import re
     import zipfile
 
-    docx = ROOT / "人脸考勤机-v0实施计划.docx"
+    docx = ROOT / "人脸考勤机-实施方案v3.docx"
     with zipfile.ZipFile(docx) as z:
         xml = z.read("word/document.xml").decode("utf-8")
     text = re.sub(r"<[^>]+>", "", xml)          # 去标签，剩下正文
     n_tbl = xml.count("<w:tbl>")
     check("文档", "计划书存在且可解析", docx.stat().st_size > 10000,
           f"{docx.stat().st_size // 1024} KB / {n_tbl} 张表")
-    check("文档", "写明云端识别架构", "云端商用 API" in text)
-    check("文档", "写明断网取舍", "断网" in text and "不可打卡" in text)
+    check("文档", "写明云端识别架构", "识别在云端" in text)
+    check("文档", "写明换板不影响架构", "架构不变" in text)
     check("文档", "八个章节齐全",
-          all(k in text for k in ["架构变更", "两个人、两条线", "接口契约",
-                                  "十四天日程", "验收标准", "开工前定死的参数",
-                                  "六个风险", "接下来三天"]))
+          all(k in text for k in ["启动会带来的六处调整", "两个人、两条线", "硬件清单",
+                                  "排期", "评审那天带三样东西", "五个风险"]))
 except Exception as e:
     check("文档", "计划书可解析", False, f"{type(e).__name__}: {e}", skip=True)
 

@@ -31,3 +31,6 @@ firmware/build/
 firmware/managed_components/
 firmware/sdkconfig
 firmware/sdkconfig.old
+
+# 文档渲染预览（临时）
+.dsh-office-*
