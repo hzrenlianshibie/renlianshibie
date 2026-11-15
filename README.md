@@ -28,7 +28,8 @@ ESP32-CAM 本地识别人脸 → 上报打卡 → 网页出表。v0 只做一条
 
 | 方法 | 路径 | 用途 | 幂等键 |
 |---|---|---|---|
-| POST | `/api/v1/attendance` | 打卡上报（成功） | `event_id` |
+| POST | `/api/v1/recognize` | **设备发一张图，服务端识别并记账（v3 主接口）** | 每次一张图 |
+| POST | `/api/v1/attendance` | 打卡上报（旧接口，设备端识别时代） | `event_id` |
 | POST | `/api/v1/event` | 失败事件（未检出 / 相似度不足 / 质量不合格） | `event_id` |
 | POST | `/api/v1/members` | 注册后同步工号与姓名 | `member_id`（覆盖写） |
 | POST | `/api/v1/heartbeat` | 每 10 分钟心跳 | 无 |
@@ -88,6 +89,11 @@ py -3.13 tools\mock_device.py
 **鉴权**：`server/devices.json` 不存在时是开发模式（不校验签名）；把它按
 [server/devices.example.json](server/devices.example.json) 建出来，就会校验
 `X-Sign = md5(device_id + secret + ts)`，签错返回 `code:1003`。
+
+
+**识别后端可切换**：`server/recognizer.py` 默认用本地 SFace（`models/` 下两个 onnx，离线兜底）；
+设置环境变量 `FACE_BACKEND=cloud` 后走云端商用 API（需再配 `CLOUD_API_URL` / `CLOUD_API_KEY`）。
+阈值 `RECOG_THRESHOLD` 默认 0.55，**换摄像头必须重标**。
 
 数据库是 `server/attendance.db`，想重来直接删掉它——下次启动自动建表。
 

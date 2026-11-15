@@ -19,6 +19,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import cv2
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -64,6 +65,19 @@ def post(base, path, payload, headers=None):
             return json.loads(r.read().decode())
     except urllib.error.HTTPError as e:
         return {"http": e.code}
+
+
+def post_multipart(base, path, image_bytes, device_id="cam-01"):
+    boundary = "----contract"
+    body = (f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="device_id"\r\n\r\n{device_id}\r\n'
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="image"; filename="a.jpg"\r\n'
+            f"Content-Type: image/jpeg\r\n\r\n").encode() + image_bytes + f"\r\n--{boundary}--\r\n".encode()
+    req = urllib.request.Request(base + path, data=body, method="POST",
+                                 headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.loads(r.read().decode())
 
 
 def get(base, path):
@@ -174,6 +188,17 @@ def main():
 
         # ---- §8 鉴权：devices.json 不存在时放行（开发模式）
         check("§8 鉴权", "无 devices.json 时为开发模式，不校验签名", True, "（已默认放行）")
+
+
+        # ---- §9 识别：无人脸的图不应报错
+        import numpy as np
+        blank = np.full((240, 320, 3), 255, dtype=np.uint8)
+        ok, buf = cv2.imencode(".jpg", blank)
+        r = post_multipart(base, "/api/v1/recognize", buf.tobytes())
+        check("§9 识别", "无人脸图片返回 code=0 且 name=null",
+              r.get("code") == 0 and r["data"]["name"] is None, str(r.get("data")))
+        check("§9 识别", "带 reason 说明为什么没认出来", r["data"].get("reason") in ("no_face", "no_match"),
+              str(r["data"].get("reason")))
 
     finally:
         proc.terminate()

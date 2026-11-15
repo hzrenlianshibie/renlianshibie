@@ -51,6 +51,43 @@ HTTP 状态码统一用 200，业务结果看 `code`（设备端解析简单，�
 
 ---
 
+## 1. POST /api/v1/recognize（v3 起的主接口）
+
+设备只发一张图，服务端负责识别并记账。
+
+`Content-Type: multipart/form-data`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| image | file | ✓ | 一帧 JPEG，VGA/720p 均可，30—80 KB |
+| device_id | text | | 设备编号，默认 `cam-01` |
+
+```json
+{"code":0,"data":{"name":"张三","member_id":1,"similarity":0.87,
+                  "record_id":12,"elapsed_ms":35,"backend":"local"}}
+```
+
+认不出时 `name` 为 null，并带 `reason`（`no_face` 没检测到脸 / `no_match` 分数不够）：
+
+```json
+{"code":0,"data":{"name":null,"reason":"no_match","similarity":0.31,"elapsed_ms":30}}
+```
+
+**时间由服务端生成。** v3 砍掉了设备端时钟，设备不再上报 `ts`，记录的 `ts` 即服务端收图时刻。
+这是"取消 DS3231"的直接结果：既然断网就不能打卡，本地时钟没有存在意义。
+
+**识别后端可切换**（不改变上面的协议）：
+
+```
+默认                       本地 SFace（models/ 下两个 onnx，离线兜底）
+FACE_BACKEND=cloud         走云端商用 API，需再配 CLOUD_API_URL / CLOUD_API_KEY
+RECOG_THRESHOLD=0.55       识别阈值，换摄像头必须重标
+```
+
+## 1b. POST /api/v1/attendance（旧接口，设备端识别时代）
+
+> 识别搬到云端后，设备不再调这个接口。保留文档供参考。
+
 ## 1. POST /api/v1/attendance
 
 打卡成功上报。

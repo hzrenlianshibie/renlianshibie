@@ -13,13 +13,19 @@
 import hashlib
 import json
 import os
+import uuid
 import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import Body, FastAPI, Request
+from fastapi import Body, FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, Response
+
+try:
+    from . import recognizer as recog   # uvicorn server.app:app
+except ImportError:
+    import recognizer as recog          # python server/app.py
 
 BASE = Path(__file__).resolve().parent
 DB_PATH = Path(os.environ.get("ATT_DB") or (BASE / "attendance.db"))  # 契约测试用环境变量指向临时库
@@ -197,6 +203,60 @@ async def heartbeat(body: dict = Body(...)):
              body.get("fw_version")),
         )
     return ok()
+
+
+# ------------------------------------------------------------------ 识别
+def ensure_member(name: str) -> int:
+    """演示用：库里没有这个姓名就自动建一个工号。正式版应由管理员先建人。"""
+    c = conn()
+    row = c.execute("SELECT member_id FROM members WHERE name=?", (name,)).fetchone()
+    if row:
+        return int(row["member_id"])
+    nxt = int(c.execute("SELECT COALESCE(MAX(member_id),0)+1 AS n FROM members").fetchone()["n"])
+    now = int(time.time())
+    with conn() as c2:
+        c2.execute("INSERT INTO members(member_id,name,enrolled_at,feature_version,created_at)"
+                   " VALUES(?,?,?,?,?)", (nxt, name, now, "sface-local", now))
+    return nxt
+
+
+@app.post("/api/v1/recognize")
+async def recognize(image: UploadFile = File(...), device_id: str = Form("cam-01")):
+    """设备只发一张图，服务端负责识别并记账。
+
+    时间以服务端为准：v3 砍掉了设备端时钟，设备不再上报 ts。
+    """
+    data = await image.read()
+    if not data:
+        return bad(1001, "图片为空")
+
+    t0 = time.time()
+    try:
+        r = recog.recognize(data)
+    except Exception as e:
+        return bad(1005, f"识别后端出错：{type(e).__name__}: {e}")
+    elapsed = int((time.time() - t0) * 1000)
+    now = int(time.time())
+
+    if not r.get("name"):
+        with conn() as c:
+            c.execute("INSERT OR IGNORE INTO events(event_id,device_id,ts,type,similarity,reason,received_at)"
+                      " VALUES(?,?,?,?,?,?,?)",
+                      (str(uuid.uuid4()), device_id, now,
+                       "low_similarity" if r.get("reason") == "no_match" else "no_face",
+                       r.get("similarity"), r.get("reason"), now))
+        return ok({"name": None, "reason": r.get("reason"), "similarity": r.get("similarity"),
+                   "elapsed_ms": elapsed, "backend": r.get("backend")})
+
+    mid = ensure_member(r["name"])
+    with conn() as c:
+        c.execute("INSERT INTO records(device_id,event_id,member_id,name,ts,received_at,similarity,mode,late_s)"
+                  " VALUES(?,?,?,?,?,?,?,?,?)",
+                  (device_id, str(uuid.uuid4()), mid, r["name"], now, now, r["similarity"], "checkin", 0))
+        rid = c.execute("SELECT last_insert_rowid() AS r").fetchone()["r"]
+
+    return ok({"name": r["name"], "member_id": mid, "similarity": r["similarity"],
+               "record_id": rid, "elapsed_ms": elapsed, "backend": r.get("backend")})
 
 
 # ------------------------------------------------------------------ 查询
