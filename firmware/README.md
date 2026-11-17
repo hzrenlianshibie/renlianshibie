@@ -1,15 +1,37 @@
 # firmware（甲 · 设备端）
 
-ESP32-CAM 拍照 → 上传云端 → 屏上显示结果。**板子上不跑模型**，算力不在这一端。
+ESP32-S3 N16R8 拍照 → 上传云端 → 屏上显示结果。**板子上不跑模型**，算力不在这一端。
+
+## 板型：ESP32-S3 N16R8（11/17 确认）
+
+| 项 | 值 | 影响 |
+|---|---|---|
+| 主控 | ESP32-S3（双核 Xtensa LX7，带向量指令，能跑 esp-dl） | 旧板 ESP32-CAM 跑不了新版 esp-dl，这是换板的直接原因 |
+| Flash | 16 MB | 型号里的 **N16** |
+| PSRAM | 8 MB **Octal** SPI，1.8 V | 型号里的 **R8**；必须 `CONFIG_SPIRAM_MODE_OCT=y`，写成 QIO 会认不到或只认到 2 MB |
+| 摄像头 | ESP32-S3 自带摄像头外设，配 OV2640/GC2145 都行 | **要看这块板有没有排座**，没有的话得自己接线 |
+| 屏幕 | 未知 | 板子自带 SPI LCD 的话，显示驱动要重写 |
+
+配置已经写好：`sdkconfig.defaults.esp32s3`（只在 target=esp32s3 时生效，会覆盖 `sdkconfig.defaults` 里的 ESP32-CAM 4 MB 设置）。切目标：
+
+```cmd
+firmware\build.cmd set-target esp32s3
+```
+
+**还没做的**：真正的引脚分配。S3 的引脚和 ESP32 完全不同（八线 PSRAM 占 33—37，Flash 占 26—32），下面是 ESP32-CAM 的旧分配，**不能照抄**。
+
 
 ## 状态：编译通过
 
 ```
 Project build complete.
-BUILD OK -> C:\esp\attendance-fw\build\attendance_cam.bin   （1060 KB，分区 1.5 MB）
+BUILD OK -> C:\esp\attendance-fw\build\attendance_cam.bin   （1004 KB，分区 1.5 MB，剩 33%）
 ```
 
-没接板子，纯编译验证。板子到了只要 `menuconfig` 填 WiFi 就能烧。
+目标已经切到 **esp32s3**，`sdkconfig` 里确认过：16 MB Flash、八线 PSRAM、80 MHz。
+
+没接板子，纯编译验证。板子到了还要做三件事：填 WiFi、**重排摄像头引脚**、试屏。
+
 
 ## 怎么编
 

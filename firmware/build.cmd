@@ -23,7 +23,9 @@ if not exist "%DST%\CMakeLists.txt" (
 )
 
 echo [2/2] build
-powershell -NoProfile -ExecutionPolicy Bypass -Command ". 'C:\esp\v6.1\esp-idf-env.ps1'; Set-Location '%DST%'; if ($args.Count -eq 0) { idf.py build } else { idf.py @args }" %*
+set "ARGS=%*"
+if "%ARGS%"=="" set "ARGS=build"
+powershell -NoProfile -ExecutionPolicy Bypass -Command ". 'C:\esp\v6.1\esp-idf-env.ps1'; Set-Location '%DST%'; idf.py %ARGS%"
 
 if errorlevel 1 (
     echo.
