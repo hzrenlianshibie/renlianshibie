@@ -1,53 +1,37 @@
 /* 摄像头初始化和取帧。
  *
- * AI-Thinker ESP32-CAM 的接线是固定的，不用改；换板子才需要动这里的宏。
+ * 引脚全在 board_config.h 里，换板子只改那一个文件。
  * 传感器可能是 OV2640 也可能是 GC2145（很多克隆板用后者），esp32-camera
  * 组件会自动识别，我们不用关心。
  */
 #include "app.h"
+
+#include "board_config.h"
 
 #include "esp_camera.h"
 #include "esp_log.h"
 
 static const char *TAG = "cam";
 
-/* AI-Thinker ESP32-CAM 引脚（标准接法） */
-#define CAM_PIN_PWDN    32
-#define CAM_PIN_RESET   -1
-#define CAM_PIN_XCLK     0
-#define CAM_PIN_SIOD    26
-#define CAM_PIN_SIOC    27
-#define CAM_PIN_D7      35
-#define CAM_PIN_D6      34
-#define CAM_PIN_D5      39
-#define CAM_PIN_D4      36
-#define CAM_PIN_D3      21
-#define CAM_PIN_D2      19
-#define CAM_PIN_D1      18
-#define CAM_PIN_D0       5
-#define CAM_PIN_VSYNC   25
-#define CAM_PIN_HREF    23
-#define CAM_PIN_PCLK    22
-
 esp_err_t app_cam_init(void)
 {
     camera_config_t cfg = {
-        .pin_pwdn = CAM_PIN_PWDN,
-        .pin_reset = CAM_PIN_RESET,
-        .pin_xclk = CAM_PIN_XCLK,
-        .pin_sccb_sda = CAM_PIN_SIOD,
-        .pin_sccb_scl = CAM_PIN_SIOC,
-        .pin_d7 = CAM_PIN_D7,
-        .pin_d6 = CAM_PIN_D6,
-        .pin_d5 = CAM_PIN_D5,
-        .pin_d4 = CAM_PIN_D4,
-        .pin_d3 = CAM_PIN_D3,
-        .pin_d2 = CAM_PIN_D2,
-        .pin_d1 = CAM_PIN_D1,
-        .pin_d0 = CAM_PIN_D0,
-        .pin_vsync = CAM_PIN_VSYNC,
-        .pin_href = CAM_PIN_HREF,
-        .pin_pclk = CAM_PIN_PCLK,
+        .pin_pwdn = BOARD_CAM_PIN_PWDN,
+        .pin_reset = BOARD_CAM_PIN_RESET,
+        .pin_xclk = BOARD_CAM_PIN_XCLK,
+        .pin_sccb_sda = BOARD_CAM_PIN_SIOD,
+        .pin_sccb_scl = BOARD_CAM_PIN_SIOC,
+        .pin_d7 = BOARD_CAM_PIN_D7,
+        .pin_d6 = BOARD_CAM_PIN_D6,
+        .pin_d5 = BOARD_CAM_PIN_D5,
+        .pin_d4 = BOARD_CAM_PIN_D4,
+        .pin_d3 = BOARD_CAM_PIN_D3,
+        .pin_d2 = BOARD_CAM_PIN_D2,
+        .pin_d1 = BOARD_CAM_PIN_D1,
+        .pin_d0 = BOARD_CAM_PIN_D0,
+        .pin_vsync = BOARD_CAM_PIN_VSYNC,
+        .pin_href = BOARD_CAM_PIN_HREF,
+        .pin_pclk = BOARD_CAM_PIN_PCLK,
 
         .xclk_freq_hz = 20000000,
         .ledc_timer = LEDC_TIMER_0,
@@ -65,7 +49,7 @@ esp_err_t app_cam_init(void)
 
     esp_err_t err = esp_camera_init(&cfg);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "摄像头初始化失败: %s（查排线、查 PSRAM 是否开了 4MB）", esp_err_to_name(err));
+        ESP_LOGE(TAG, "摄像头初始化失败: %s（查排线、查 PSRAM 八线模式、对一遍 board_config.h 的引脚）", esp_err_to_name(err));
         return err;
     }
 
