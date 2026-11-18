@@ -1,6 +1,8 @@
-# 接口契约 v0（架构 v2）
+# 接口契约 v3（考勤业务层）
 
-> **v2 变更**：识别搬到云端。设备不再调 `/attendance` 上报记录，改为调 `/recognize` 发一张图，云端认出人后自己入库。
+> **v3 变更**：识别不再等于打卡。服务端拿到一张脸之后要判断这条记录算上班还是下班、有没有迟到，
+> 所以 `/recognize` 的返回多了 `kind` / `status`，并新增班次、补卡、纠错、汇总四组接口。
+> 老字段一个没删，v2 的设备端不改代码也能继续跑。
 
 ## 变更记录
 
@@ -8,15 +10,16 @@
 |---|---|---|---|
 | v1 | 11/11 上午 | 初版冻结：`/attendance`、`/event`、`/members`、`/heartbeat`、`/records`、`/export.csv` | 设备端识别，设备自己记账 |
 | v2 | 11/11 下午 | 新增 `/recognize`；`/attendance` 标记废弃 | 识别搬到云端，改为"设备发图、云端记账" |
+| v3 | 11/18 | `/recognize` 与 `/records` 增加 `kind`/`status`/`duplicate`；新增 `/shifts`、`/records/manual`、`/corrections`、`/summary` | 产品重心从"认出是谁"转到"记对考勤"（11/16 会议） |
 
 **改约规则**：字段只加不改；必须改语义时，bump 版本、写进上表、两人同时确认。
-每次改完跑 `py -3.13 tools/contract_test.py`，17 条条款全绿才算数。
+每次改完跑 `py -3.13 tools/contract_test.py`，现有 19 条必须全绿；v3 新增条款要同步补进测试，补完再改这个数字。
 
 设备端（甲）与服务端（乙）唯一的耦合点。**字段只加不改，语义不改。**
 
 - Base URL：`http://<服务器IP>:8000`
 - 编码：`application/json; charset=utf-8`
-- 时间：`ts` 一律是**设备 DS3231 的 Unix 秒**（int，10 位）。服务端另存 `received_at`，两者都要。
+- 时间：**服务端生成**，设备不传 `ts`（v3 起砍掉了设备端时钟，见 §1）。旧接口 `/attendance` 仍收 `ts`，仅作兼容。
 
 ---
 
@@ -64,8 +67,19 @@ HTTP 状态码统一用 200，业务结果看 `code`（设备端解析简单，�
 
 ```json
 {"code":0,"data":{"name":"张三","member_id":1,"similarity":0.87,
-                  "record_id":12,"elapsed_ms":35,"backend":"local"}}
+                  "record_id":12,"elapsed_ms":35,"backend":"local",
+                  "kind":"in","status":"normal","duplicate":false,
+                  "work_date":"2026-11-18","late_min":0}}
 ```
+
+**v3 新增的四个字段**（老设备不认识可以忽略，不影响打卡）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| kind | str | `in` 上班 / `out` 下班 / `abnormal` 异常卡（落在两个窗口之外，待人工确认） |
+| status | str | `normal` / `late` 迟到 / `early_leave` 早退 / `missing` 缺一端 / `abnormal` |
+| duplicate | bool | `true` 表示这次没新建记录，按"上班取最早、下班取最晚"被合并了 |
+| work_date | str | 归属日期，服务端按本地时区（Asia/Shanghai）切天，设备不用算 |
 
 认不出时 `name` 为 null，并带 `reason`（`no_face` 没检测到脸 / `no_match` 分数不够）：
 
@@ -185,11 +199,16 @@ RECOG_THRESHOLD=0.55       识别阈值，换摄像头必须重标
 ```json
 {"code":0,"data":{"total":37,"items":[
   {"record_id":128,"member_id":3,"name":"张三",
-   "ts":1794460800,"received_at":1794460803,"similarity":0.724,"late_s":3}
+   "ts":1794460800,"received_at":1794460803,"similarity":0.724,"late_s":3,
+   "kind":"in","status":"normal","source":"device",
+   "work_date":"2026-11-18","late_min":0,"edited":false}
 ]}}
 ```
 
 `late_s = received_at - ts`，就是补传延迟。断网测试时看这个数。
+
+v3 追加的字段：`kind` / `status` / `source`（`device` 设备打的、`manual` 后台补的）/ `work_date` /
+`late_min`（迟到分钟数，正常为 0）/ `edited`（是否被人改过，改过就能在 §9.4 查到痕迹）。
 
 ---
 
@@ -224,3 +243,149 @@ sign = md5(device_id + secret + str(ts))
 ```
 
 `secret` 预置在设备 NVS 里。v0 局域网内够用，上公网前换 HMAC-SHA256 + 时间窗。
+
+---
+
+## 9. 考勤业务接口（v3 新增）
+
+### 9.0 三个枚举，先定死
+
+| 枚举 | 取值 | 含义 |
+|---|---|---|
+| `kind` | `in` / `out` / `abnormal` | 上班卡 / 下班卡 / 落在两个窗口之外，待人工确认 |
+| `status` | `normal` / `late` / `early_leave` / `missing` / `abnormal` | 正常 / 迟到 / 早退 / 缺一端 / 异常 |
+| `source` | `device` / `manual` | 设备打的 / 后台补的。导出时要能区分 |
+
+### 9.1 判定规则（服务端实现，设备不参与）
+
+**窗口**：以班次的 `work_start` / `work_end` 为中心，前后各 `window_min`（默认 120 分钟）为判定窗。
+
+```
+打卡时刻落在 [work_start - window, work_start + window]  → kind = "in"
+打卡时刻落在 [work_end   - window, work_end   + window]  → kind = "out"
+两个都不落                                              → kind = "abnormal"
+两窗重叠（班次特别短）时以离得近的一端为准
+```
+
+**一天多条**：同一 `work_date` 同一 `kind` 只保留一条——`in` 取最早的（`ts` 最小），`out` 取最晚的。
+后来的记录不新建，返回 `duplicate: true`，但**原始记录不删**，保留在审计表里。
+
+**状态**：
+
+| status | 条件 |
+|---|---|
+| `normal` | `in` 的时间 ≤ `work_start + grace_min`，且 `out` 的时间 ≥ `work_end` |
+| `late` | `in` 的时间 > `work_start + grace_min`，`late_min = in - work_start` |
+| `early_leave` | 有 `in` 有 `out`，但 `out` < `work_end` |
+| `missing` | 当天只有 `in` 或只有 `out`（下班卡在次日凌晨才补的，归前一天的 `out`） |
+| `abnormal` | 记为 `abnormal` 的卡，不影响统计，等后台处理 |
+
+**跨天**：`00:00—06:00` 打的卡，如果前一天有 `in` 没 `out`，归前一天的 `out`。
+这条是为夜班留的口子，第一版可以先不做，但契约里先写着，免得以后改协议。
+
+### 9.2 班次：`POST /api/v1/shifts`、`GET /api/v1/shifts`
+
+**POST**（单条或批量，批量传 `items` 数组，最多 200 条）：
+
+```json
+{"items":[
+  {"member_id":3,"work_start":"09:00","work_end":"18:00","grace_min":10,"effective_from":"2026-11-01"}
+]}
+```
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| member_id | int | ✓ | 谁 |
+| work_start | str | ✓ | `HH:MM`，24 小时制 |
+| work_end | str | ✓ | `HH:MM` |
+| grace_min | int | | 迟到宽限分钟，默认 10 |
+| effective_from | str | ✓ | `YYYY-MM-DD`，这天起生效 |
+
+幂等键：`(member_id, effective_from)`，重复导入覆盖同一条，不新增。
+没配班次的人用全局默认（`09:00—18:00`、宽限 10 分钟），并在返回里标 `"shift":"default"`。
+
+响应：
+
+```json
+{"code":0,"data":{"saved":1,"shift":"default"}}
+```
+
+**GET**：`GET /api/v1/shifts?member_id=3`（不带参数返回全部），数组按 `effective_from` 倒序。
+
+### 9.3 补卡：`POST /api/v1/records/manual`
+
+管理员替人补一条。**必须填原因**，导出时带 `manual` 标记。
+
+```json
+{"member_id":3,"work_date":"2026-11-18","time":"09:05","kind":"in",
+ "reason":"忘带工牌","operator":"admin","event_id":"m-20261118-3-in"}
+```
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| member_id | int | ✓ | |
+| work_date | str | ✓ | `YYYY-MM-DD` |
+| time | str | ✓ | `HH:MM` |
+| kind | str | ✓ | `in` / `out` |
+| reason | str | ✓ | 空字符串直接 1001 |
+| operator | str | ✓ | 谁补的，写进审计 |
+| event_id | str | | 幂等键，不传则服务端按 `(member_id, work_date, kind)` 生成 |
+
+响应：`{"code":0,"data":{"record_id":131,"status":"normal","duplicate":false}}`
+
+### 9.4 纠错：用户提交、管理员处理
+
+**用户提交**（谁打的卡谁提）：
+
+```json
+{"record_id":128,"claimed_time":"08:58","reason":"打卡机时间快了 10 分钟"}
+```
+
+响应 `{"code":0,"data":{"correction_id":7,"state":"pending"}}`
+
+**管理员处理**：`PATCH /api/v1/corrections/7`
+
+```json
+{"action":"approve","new_time":"08:58","note":"已核对监控"}
+```
+
+`action` 只有 `approve` / `reject`。`approve` 时按 `new_time` 重算该人当天的 `kind` / `status`。
+
+**留痕**：每次修改写一条审计（原值、新值、操作人、时刻），`GET /api/v1/corrections?state=pending`
+能看到待处理列表。记录被改过之后，`/records` 里 `edited` 为 `true`。
+
+### 9.5 汇总：`GET /api/v1/summary`
+
+查询参数：`from`、`to`（`YYYY-MM-DD`，必填）、`member_id`（可选）。
+
+```json
+{"code":0,"data":{"items":[
+  {"member_id":3,"name":"张三","work_date":"2026-11-18",
+   "in_time":"09:05","out_time":"18:03","duration_min":538,"status":"normal",
+   "late_min":0,"early_min":0,"missing":"none","source":"device"}
+]}}
+```
+
+`duration_min` 缺任一端时为 `null`，不参与平均。`missing` 取值：`none` / `in` / `out`。
+
+### 9.6 新增契约条款（乙补进 contract_test 时照这个写）
+
+1. `/recognize` 认人成功后返回 `kind`，且取值只能是 `in` / `out` / `abnormal`；
+2. 同一人同一天第二次上班卡，返回 `duplicate:true` 且 `record_id` 与第一次相同；
+3. 迟到的人 `status=late`，`late_min` 等于超出宽限的分钟数；
+4. 只有上班卡没下班卡的，`/summary` 里 `missing="out"`、`duration_min=null`；
+5. 班次重复导入不新增记录，`saved` 计入覆盖数；
+6. 补卡不填 `reason` 返回 `code:1001`；
+7. 纠错 `approve` 后 `/records` 里该条 `edited=true`，且能看到审计记录；
+8. 没配班次的人走默认 09:00—18:00，返回 `"shift":"default"`。
+
+### 9.7 能调的参数（服务端）
+
+```
+SHIFT_WINDOW_MIN=120     判定窗半径（分钟），班次密集时可调小
+SHIFT_DEFAULT_START=09:00
+SHIFT_DEFAULT_END=18:00
+SHIFT_DEFAULT_GRACE=10
+```
+
+这些是行为参数，不是协议的一部分；改了不影响设备端。

@@ -35,6 +35,13 @@ ESP32-CAM 本地识别人脸 → 上报打卡 → 网页出表。v0 只做一条
 | POST | `/api/v1/heartbeat` | 每 10 分钟心跳 | 无 |
 | GET | `/api/v1/records` | 按人按天查询 | 只读 |
 | GET | `/api/v1/export.csv` | 导出 CSV（Excel 直接打开） | 只读 |
+| POST/GET | `/api/v1/shifts` | 班次维护（每人上下班时间、宽限） | `(member_id, effective_from)` |
+| POST | `/api/v1/records/manual` | 后台补卡，必须填原因 | `event_id` |
+| POST/PATCH | `/api/v1/corrections` | 用户提纠错、管理员处理 | `correction_id` |
+| GET | `/api/v1/summary` | 按天汇总：上下班、在岗时长、迟到 | 只读 |
+
+> v3 起，`/recognize` 不只回答"是谁"，还回答"这条算上班还是下班、有没有迟到"——多返回 `kind`、`status`、
+> `duplicate`、`work_date` 四个字段。老字段一个没删。
 
 字段级定义、错误码、离线队列格式见 **[docs/api.md](docs/api.md)**，README 不重复。
 
