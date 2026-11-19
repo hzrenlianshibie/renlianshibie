@@ -25,4 +25,58 @@ menu "考勤机配置"
         help
             上报时带上的设备标识，和 docs/api.md 里的 device_id 一致。
 
+    menu "触发方式"
+
+        config CAM_TRIGGER_MOTION
+            bool "视觉触发（帧差判断有人靠近）"
+            default y
+            help
+                把灰度帧抽成 40×30 的格子，和上一帧比，变化超过阈值就拍一张。
+                板子上不跑人脸模型，只判断"有没有动静"。
+
+        config CAM_TRIGGER_BUTTON
+            bool "按键触发（板载 BOOT 键，兜底）"
+            default y
+            help
+                人来了按一下。演示和现场最可靠的保险：光线差、自动检测不灵时用这个。
+
+        config CAM_POLL_MS
+            int "检测轮询间隔（毫秒）"
+            default 400
+            range 100 2000
+            help
+                越小越灵敏、越费电。400 ms 大约每秒两帧灰度图，够用。
+
+        config CAM_MOTION_RATIO
+            int "触发阈值（变化格子的百分比）"
+            default 3
+            range 1 50
+            help
+                40×30 共 1200 格，3% 就是 36 格有明显变化。
+                误触发多就调大，反应迟钝就调小。
+
+        config CAM_TRIGGER_TIMEOUT_MS
+            int "等触发的超时（毫秒，0 = 一直等）"
+            default 60000
+            range 0 3600000
+            help
+                超时后主循环可以做一次心跳或空转，方便观察设备还活着。
+
+        config CAM_COOLDOWN_MS
+            int "打卡后的冷却时间（毫秒）"
+            default 4000
+            range 0 60000
+            help
+                防止同一个人站着不动被反复拍摄上传。
+
+        config CAM_JPEG_QUALITY
+            int "上传图片的 JPEG 质量（0—100，越大越清晰也越大）"
+            default 80
+            range 10 100
+            help
+                fram2jpg 用的是自己编码，和摄像头的 jpeg_quality 不是一回事。
+                80 大约 30—50 KB 一帧。
+
+    endmenu
+
 endmenu

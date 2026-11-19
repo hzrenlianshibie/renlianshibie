@@ -16,11 +16,18 @@ typedef struct {
     void    *fb;
     uint8_t *buf;
     size_t   len;
+    int      width;      /* 灰度图：len 应该等于 width * height */
+    int      height;
 } cam_frame_t;
 
 esp_err_t app_cam_init(void);
-/* 取一帧 JPEG。成功返回 ESP_OK，用完必须 app_cam_release，否则很快没内存。 */
+/* 取一帧。成功返回 ESP_OK，用完必须 app_cam_release，否则很快没内存。 */
 esp_err_t app_cam_capture(cam_frame_t *out);
+
+/* 把一帧转成 JPEG（摄像头工作在灰度模式下，上传前才编码）。
+ * 成功时 *out 指向 PSRAM，调用方负责 free()。 */
+esp_err_t app_cam_jpeg(cam_frame_t *f, uint8_t quality, uint8_t **out, size_t *out_len);
+
 void app_cam_release(cam_frame_t *f);
 
 /* ---------- WiFi ---------- */

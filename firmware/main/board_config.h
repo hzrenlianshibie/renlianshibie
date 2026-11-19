@@ -41,6 +41,11 @@
 #define BOARD_CAM_PIN_HREF     7
 #define BOARD_CAM_PIN_PCLK     8
 
+/* 触发按键：直接复用板载 BOOT 键，不加器件。
+ * GPIO0 是 strapping 脚，只在启动瞬间决定启动模式，起来以后当普通输入用没问题，
+ * 但别在这上面接外部上拉/下拉，否则可能进不了下载模式。 */
+#define BOARD_BUTTON_GPIO      0
+
 /* ---------------- ESP32-CAM（旧板，仅作对照） ---------------- */
 #elif defined(CONFIG_IDF_TARGET_ESP32)
 
@@ -60,6 +65,10 @@
 #define BOARD_CAM_PIN_VSYNC   25
 #define BOARD_CAM_PIN_HREF    23
 #define BOARD_CAM_PIN_PCLK    22
+
+/* ESP32-CAM 板载没有用户键，背面那颗是复位键，不能当输入用。
+ * 要按键就得自己接一个到空闲脚（GPIO13 之类），接好再改这里。 */
+#define BOARD_BUTTON_GPIO     13
 
 #else
 #error "这个板子还没配引脚表：在 board_config.h 里加一个分支"

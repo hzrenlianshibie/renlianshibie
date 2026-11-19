@@ -21,16 +21,40 @@ firmware\build.cmd set-target esp32s3
 **还没做的**：真正的引脚分配。S3 的引脚和 ESP32 完全不同（八线 PSRAM 占 33—37，Flash 占 26—32），下面是 ESP32-CAM 的旧分配，**不能照抄**。
 
 
-## 状态：编译通过
+## 状态：编译通过（触发逻辑已接入）
 
 ```
 Project build complete.
-BUILD OK -> C:\esp\attendance-fw\build\attendance_cam.bin   （1004 KB，分区 1.5 MB，剩 33%）
+BUILD OK -> C:\esp\attendance-fw\build\attendance_cam.bin   （1015 KB，分区 1.5 MB）
 ```
 
-目标已经切到 **esp32s3**，`sdkconfig` 里确认过：16 MB Flash、八线 PSRAM、80 MHz。
+目标 esp32s3；`sdkconfig` 里确认过 16 MB Flash、八线 PSRAM、80 MHz。
 
-没接板子，纯编译验证。板子到了还要做三件事：填 WiFi、**重排摄像头引脚**、试屏。
+没接板子，纯编译验证。板子到了还要做三件事：填 WiFi、**核对摄像头引脚**、试屏。
+
+> **11/19 的一个更正**：之前几次"编译通过"其实编的是 11/11 的旧代码——
+> `build.cmd` 的两个毛病（文件是 LF 换行、`"%~dp0"` 结尾反斜杠把引号转义掉）
+> 让 robocopy 静默失败，镜像目录里一直是旧文件。修好之后才真正编到新代码，
+> 也才发现 `driver/gpio.h` 在 IDF 6.x 要单独 `REQUIRES esp_driver_gpio`。
+
+## 触发方式：视觉为主，按键兜底
+
+11/16 会上定的方案，代码在 `main/app_trigger.c`，配置在 `menuconfig → 考勤机配置 → 触发方式`。
+
+| 方式 | 怎么做 | 关键参数 |
+|---|---|---|
+| 视觉（首选） | 灰度 VGA 帧抽成 40×30 格子，和上一帧逐格比亮度，变化超过阈值就认为有人 | `CAM_MOTION_RATIO` 默认 3（1200 格里 36 格） |
+| 按键（兜底） | 板载 BOOT 键（GPIO0）按下即触发，不用加器件 | 30 ms 消抖 |
+| 语音 | 不做 | — |
+
+摄像头工作在**灰度模式**（省一次 JPEG 解码），只有真要上传时才用 `frame2jpg` 编码成 JPEG。
+"脸够不够大"这一关在服务端判（见 `docs/api.md` §9.8），板子上不跑模型。
+
+已知局限，写在明处：
+
+- 人站着完全不动，帧差会归零 → 打卡后重置基线，实在不行按一下键
+- 开关灯、日落这类整体亮度突变会误触发 → 只是多传一张图，不会误记账（认不出不记）
+- 桌子被撞会误触发 → 固定安装即可
 
 
 ## 怎么编
@@ -73,15 +97,19 @@ firmware\build.cmd -p COM3 monitor :: 看串口
 ```
 I (312) main: ===== 人脸考勤机 v0 启动 =====
 I (312) main: 设备编号: cam-01
-I (322) cam:  摄像头就绪，传感器 PID=0x2145
+I (322) cam:  摄像头就绪，传感器 PID=0x2640
 I (1023) wifi: 拿到 IP: 192.168.1.23
-I (1030) main: 准备就绪，开始循环。RSSI = -58 dBm
-I (1200) main: 拍到一帧 42113 字节，上传中...
-I (1580) upload: 回包(78 字节, 372 ms): {"code":0,"data":{"name":"张三","member_id":3,"similarity":92.4}}
-I (1581) main: 认得：张三（工号 3，分数 92.4，372 ms）
+I (1030) trigger: 按键就绪（GPIO0，低电平有效）
+I (1031) main: 准备就绪。RSSI = -58 dBm，等触发中...
+I (4240) trigger: 画面变化 11%，判为有人
+I (4241) main: 触发源：视觉，上传 38124 字节
+I (4613) upload: 回包(78 字节, 372 ms): {"code":0,"data":{"name":"张三","member_id":3,"similarity":0.87}}
+I (4614) main: 认得：张三（工号 3，分数 0.87，372 ms）
 ```
 
-## 编译期踩过的五个坑（都已在代码里处理）
+按键那条路是 `trigger: 按键触发`，超时没事干时是 `main: 空闲。RSSI = ... 累计 成功 x / 失败 y`。
+
+## 编译期踩过的坑（都已在代码里处理）
 
 | # | 坑 | 处理 |
 |---|---|---|
@@ -89,17 +117,20 @@ I (1581) main: 认得：张三（工号 3，分数 92.4，372 ms）
 | 2 | `Kconfig.projbuild` 放工程根目录不生效，`CONFIG_CAM_*` 未定义 | 移到 `main/` 下 |
 | 3 | IDF 6.x 已移除 `json`（cJSON）组件 | 手写四个字段的提取，不引外部依赖 |
 | 4 | 自定义 `cam_init` 与驱动内部符号重名，链接冲突 | 全部改名 `app_cam_*` |
-| 5 | 默认分区只剩 1 MB，链接后 1.04 MB 溢出 | 换 `SINGLE_APP_LARGE`，app 1.5 MB |
+| 5 | 默认分区只剩 1 MB，链接后溢出 | 换 `SINGLE_APP_LARGE`，app 1.5 MB |
+| 6 | **`.cmd` 用 LF 换行，cmd.exe 静默丢 `set` 语句** | 全文件改 CRLF；`.gitattributes` 钉死 `*.cmd eol=crlf` |
+| 7 | **`robocopy "%~dp0"` 结尾反斜杠把引号转义掉，镜像静默失败** | 用 `pushd "%~dp0"` + `%CD%` 得到干净路径 |
+| 8 | IDF 6.x 里 `driver/gpio.h` 属于 `esp_driver_gpio` 组件 | `REQUIRES` 里补 `esp_driver_gpio` |
+| 9 | `idf.py` 失败但脚本仍打印 BUILD OK | PowerShell 末尾加 `exit $LASTEXITCODE` |
 
-第 5 条以后加功能还会再遇到，留意 `check_sizes` 的提示。
+第 6、7 两条最阴：**编译"通过"了，编的是上一版代码**。判断办法只有一个——看产物时间戳和大小变没变。
 
 ## 还没做（按日程往后排）
 
-- PIR 触发（现在是每 5 秒盲拍，浪费流量也浪费电）
-- OLED 显示姓名与结果
-- 蜂鸣器、补光灯、状态灯
+- 屏幕显示姓名与结果（等板子到货看它自带什么屏）
 - 失败重试队列、离线缓存
 - **HTTPS**（上公网必须换，现在明文 HTTP 只适合局域网）
+- 服务端要求把识别结果推回屏幕时的轮询/长连接（看屏的方案再定）
 
 ## 引脚表：全在 `main/board_config.h`
 

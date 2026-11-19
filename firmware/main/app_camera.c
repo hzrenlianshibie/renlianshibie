@@ -10,6 +10,7 @@
 
 #include "esp_camera.h"
 #include "esp_log.h"
+#include "img_converters.h"   /* frame2jpg：灰度帧 → JPEG */
 
 static const char *TAG = "cam";
 
@@ -37,9 +38,9 @@ esp_err_t app_cam_init(void)
         .ledc_timer = LEDC_TIMER_0,
         .ledc_channel = LEDC_CHANNEL_0,
 
-        .pixel_format = PIXFORMAT_JPEG,
-        /* VGA 640×480 起步：上传约 30—60 KB。
-         * 想更准可以换 FRAMESIZE_SVGA（800×600），代价是流量和延迟各涨一截。 */
+        /* 灰度 VGA：检测只要亮度就够了，省内存也省一次 JPEG 解码。
+         * 真正上传时才用 frame2jpg 编码（见 app_cam_jpeg）。 */
+        .pixel_format = PIXFORMAT_GRAYSCALE,
         .frame_size = FRAMESIZE_VGA,
         .jpeg_quality = 12,
         .fb_count = 2,
@@ -72,6 +73,20 @@ esp_err_t app_cam_capture(cam_frame_t *out)
     out->fb = fb;
     out->buf = fb->buf;
     out->len = fb->len;
+    out->width = fb->width;
+    out->height = fb->height;
+    return ESP_OK;
+}
+
+esp_err_t app_cam_jpeg(cam_frame_t *f, uint8_t quality, uint8_t **out, size_t *out_len)
+{
+    if (!f || !f->fb || !out || !out_len) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!frame2jpg((camera_fb_t *)f->fb, quality, out, out_len)) {
+        ESP_LOGE(TAG, "JPEG 编码失败（PSRAM 不够？）");
+        return ESP_FAIL;
+    }
     return ESP_OK;
 }
 
@@ -82,5 +97,6 @@ void app_cam_release(cam_frame_t *f)
         f->fb = NULL;
         f->buf = NULL;
         f->len = 0;
+        f->width = f->height = 0;
     }
 }

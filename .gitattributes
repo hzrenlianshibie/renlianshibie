@@ -1,0 +1,10 @@
+# cmd.exe 只认 CRLF；LF 换行的 .cmd 会静默丢 set 语句（踩过一次，编了半天旧代码）。
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# 其余文本保持仓库统一，检出时按平台转换
+*.c     text
+*.h     text
+*.md    text
+*.py    text
+*.txt   text
