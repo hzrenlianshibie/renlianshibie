@@ -31,6 +31,12 @@ if not exist "%DST%\CMakeLists.txt" (
     echo mirror failed: %DST%\CMakeLists.txt not found
     exit /b 1
 )
+rem robocopy still "succeeds" with a broken path, so verify the mirror by hand.
+py -3.13 "%SRC%\mirror_check.py" "%SRC%" "%DST%"
+if errorlevel 1 (
+    echo Mirror check FAILED - refusing to build stale code.
+    exit /b 1
+)
 
 echo [2/2] build
 set "ARGS=%*"
@@ -40,6 +46,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ". 'C:\esp\v6.1\esp-idf-e
 if errorlevel 1 (
     echo.
     echo BUILD FAILED - see the last 20 lines above
+    exit /b 1
+)
+py -3.13 "%SRC%\mirror_check.py" "%SRC%" "%DST%" --bin "%DST%\build\attendance_cam.bin"
+if errorlevel 1 (
+    echo Build produced no fresh binary - treat as failure.
     exit /b 1
 )
 echo.
