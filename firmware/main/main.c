@@ -19,8 +19,13 @@
 #include <string.h>
 
 #include "app.h"
+#include "app_display.h"
 #include "app_trigger.h"
+#include "esp_chip_info.h"
+#include "esp_flash.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_psram.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
@@ -28,14 +33,37 @@
 
 static const char *TAG = "main";
 
-/* 把一次打卡结果打出来。屏驱动接上以后，这里换成屏上显示。 */
+/* 开机先把"这块板到底是不是 N16R8"打出来。
+ * 到货第一天，这几行就能回答一半问题：Flash 是不是 16 MB、PSRAM 认没认到 8 MB。 */
+static void log_hardware(void)
+{
+    esp_chip_info_t chip;
+    esp_chip_info(&chip);
+
+    uint32_t flash_bytes = 0;
+    esp_flash_get_size(NULL, &flash_bytes);
+
+    size_t psram = esp_psram_get_size();
+
+    ESP_LOGI(TAG, "芯片: model=%d 核数=%d rev=%d.%d",
+             (int)chip.model, chip.cores, chip.revision / 100, chip.revision % 100);
+    ESP_LOGI(TAG, "Flash: %u MB（N16 应为 16）", (unsigned)(flash_bytes / (1024 * 1024)));
+    ESP_LOGI(TAG, "PSRAM: %u KB（R8 应为 8192；0 说明没开或板子没有）",
+             (unsigned)(psram / 1024));
+    ESP_LOGI(TAG, "空闲内存: 内部 %u KB / PSRAM %u KB",
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+}
+
+/* 把一次打卡结果送到屏上。屏没接时日志驱动会打到串口。 */
 static void show_result(const recog_result_t *r)
 {
     if (r->name[0] != '\0') {
-        ESP_LOGI(TAG, "认得：%s（工号 %d，分数 %.1f，%d ms）",
-                 r->name, r->member_id, r->similarity, r->elapsed_ms);
+        char line2[32];
+        snprintf(line2, sizeof(line2), "%d ms", r->elapsed_ms);
+        app_display_show(DISP_OK, r->name, line2);
     } else {
-        ESP_LOGW(TAG, "没认出（code=%d，%d ms）", r->code, r->elapsed_ms);
+        app_display_show(DISP_UNKNOWN, "没认出来", "请靠近一点");
     }
 }
 
@@ -52,8 +80,13 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(err);
 
+    log_hardware();
+    app_display_init();            /* 失败不致命，只是没有屏可看 */
+    app_display_show(DISP_BOOT, "正在连接", CONFIG_CAM_DEVICE_ID);
+
     if (app_cam_init() != ESP_OK) {
-        ESP_LOGE(TAG, "摄像头起不来，先解决硬件问题。程序停在这里，方便看日志。");
+        ESP_LOGE(TAG, "摄像头起不来。先看 docs/上板调试.md 的排错表，别急着改代码。");
+        app_display_show(DISP_UNKNOWN, "摄像头异常", "查排线与引脚");
         return;
     }
 
@@ -63,10 +96,12 @@ void app_main(void)
 
     if (wifi_connect() != ESP_OK) {
         ESP_LOGE(TAG, "没网就什么都干不了（这是云端识别的代价），重启再试。");
+        app_display_show(DISP_OFFLINE, "网络断开", "检查热点");
         return;
     }
 
     ESP_LOGI(TAG, "准备就绪。RSSI = %d dBm，等触发中...", wifi_rssi());
+    app_display_show(DISP_WAIT, "可以打卡了", NULL);
 
     int ok = 0, fail = 0, skipped = 0, consecutive_err = 0;
 
@@ -79,6 +114,8 @@ void app_main(void)
                      wifi_rssi(), ok, fail);
             continue;
         }
+
+        app_display_show(DISP_WAIT, "识别中", app_trigger_name(src));
 
         cam_frame_t f;
         if (app_cam_capture(&f) != ESP_OK) {
@@ -114,6 +151,7 @@ void app_main(void)
             fail++;
             consecutive_err++;
             ESP_LOGE(TAG, "上传失败，连续 %d 次", consecutive_err);
+            app_display_show(DISP_OFFLINE, "网络不稳", "重试中");
         }
 
         /* 重置差分基线：不重置的话，下一个人来的时候画面早就"稳定"了，触发不了 */
