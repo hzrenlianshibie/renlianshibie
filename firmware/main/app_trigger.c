@@ -69,18 +69,22 @@ static void grid_of(const cam_frame_t *f, uint8_t *out)
     if (!f->buf || f->width <= 0 || f->height <= 0) {
         return;
     }
+    /* RGB565 每像素 2 字节，取高字节近似亮度（里面含 G 的高位），足够做帧差 */
+    const int stride = f->rgb565 ? 2 : 1;
+    const int off = f->rgb565 ? 1 : 0;
+
     for (int gy = 0; gy < GRID_H; gy++) {
         int y = (gy * f->height + f->height / 2) / GRID_H;
         if (y >= f->height) {
             y = f->height - 1;
         }
-        const uint8_t *row = f->buf + (size_t)y * f->width;
+        const uint8_t *row = f->buf + (size_t)y * f->width * stride;
         for (int gx = 0; gx < GRID_W; gx++) {
             int x = (gx * f->width + f->width / 2) / GRID_W;
             if (x >= f->width) {
                 x = f->width - 1;
             }
-            out[gy * GRID_W + gx] = row[x];
+            out[gy * GRID_W + gx] = row[x * stride + off];
         }
     }
 }

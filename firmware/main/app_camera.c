@@ -38,9 +38,11 @@ esp_err_t app_cam_init(void)
         .ledc_timer = LEDC_TIMER_0,
         .ledc_channel = LEDC_CHANNEL_0,
 
-        /* 灰度 VGA：检测只要亮度就够了，省内存也省一次 JPEG 解码。
-         * 真正上传时才用 frame2jpg 编码（见 app_cam_jpeg）。 */
-        .pixel_format = PIXFORMAT_JPEG,
+        /* 用 RGB565 而不是 JPEG：GC2145（0x2145）没有 JPEG 编码器，
+         * 驱动里只有 RGB565 和 YUV422 两种格式可选；
+         * OV2640 两种都行，这里统一用 RGB565，上传前再用 frame2jpg 压成 JPEG。
+         * VGA RGB565 一帧 600 KB，2 个缓冲占 PSRAM 1.2 MB，8 MB 够用。 */
+        .pixel_format = PIXFORMAT_RGB565,
         .frame_size = FRAMESIZE_VGA,
         .jpeg_quality = 12,
         .fb_count = 2,
@@ -83,6 +85,7 @@ esp_err_t app_cam_capture(cam_frame_t *out)
     out->len = fb->len;
     out->width = fb->width;
     out->height = fb->height;
+    out->rgb565 = (fb->format == PIXFORMAT_RGB565);
     return ESP_OK;
 }
 

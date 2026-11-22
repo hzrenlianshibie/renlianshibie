@@ -2,6 +2,7 @@
 /* 考勤机固件公共声明。三个模块：摄像头、WiFi、上传。 */
 
 #include "esp_err.h"
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -16,8 +17,9 @@ typedef struct {
     void    *fb;
     uint8_t *buf;
     size_t   len;
-    int      width;      /* 灰度图：len 应该等于 width * height */
+    int      width;
     int      height;
+    bool     rgb565;     /* true：每像素 2 字节，亮度取高字节；false：每像素 1 字节灰度 */
 } cam_frame_t;
 
 esp_err_t app_cam_init(void);

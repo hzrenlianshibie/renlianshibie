@@ -18,6 +18,7 @@
 import argparse
 import csv
 import json
+import os
 import sys
 import time
 import urllib.request
@@ -31,7 +32,9 @@ from PIL import Image, ImageDraw, ImageFont
 ROOT = Path(__file__).resolve().parent.parent
 DET_MODEL = ROOT / "models" / "face_detection_yunet_2023mar.onnx"
 REC_MODEL = ROOT / "models" / "face_recognition_sface_2021dec.onnx"
-DB_PATH = ROOT / "outputs" / "faces_db.json"
+# 必须和服务端用同一个库（server/recognizer.py），否则演示里录的人，
+# 服务端一个都认不到——2026-11-22 踩过一次：这边写 outputs/，那边读 tools/。
+DB_PATH = Path(os.environ.get("FACE_DB") or (ROOT / "tools" / "faces_db.json"))
 LOG_PATH = ROOT / "outputs" / "demo_records.csv"
 
 THRESHOLD = 0.55        # 本机摄像头下同人实测 0.70—0.90，取 0.55 留安全余量
