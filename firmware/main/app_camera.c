@@ -40,7 +40,7 @@ esp_err_t app_cam_init(void)
 
         /* 灰度 VGA：检测只要亮度就够了，省内存也省一次 JPEG 解码。
          * 真正上传时才用 frame2jpg 编码（见 app_cam_jpeg）。 */
-        .pixel_format = PIXFORMAT_GRAYSCALE,
+        .pixel_format = PIXFORMAT_JPEG,
         .frame_size = FRAMESIZE_VGA,
         .jpeg_quality = 12,
         .fb_count = 2,
@@ -55,6 +55,14 @@ esp_err_t app_cam_init(void)
     }
 
     sensor_t *s = esp_camera_sensor_get();
+
+    /* 诊断结论（2026-11-22 实测）：SCCB 读写正常，抓到的 JPEG 结构完整
+     * （APP0/DQT/SOF0/DHT/SOS 齐全、640x480 三分量），说明八根数据线、PCLK、HREF、VSYNC 都对。
+     * 但画面是固定彩色竖条纹，换 QVGA、改 XCLK、开关彩条都一样——
+     * 指向模组自身（供电 / 排线接触 / 传感器），不是引脚，也不是这一层代码。
+     * 想复现诊断：把 set_colorbar 的参数改成 1，抓一帧看彩条会不会变成干净的八条。 */
+    s->set_colorbar(s, 0);
+
     ESP_LOGI(TAG, "摄像头就绪，传感器 PID=0x%04x", s->id.PID);
     /* PID 0x2640 = OV2640，0x2145 = GC2145。两个都正常，别被型号吓到。 */
     return ESP_OK;

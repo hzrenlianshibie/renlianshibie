@@ -29,17 +29,17 @@
 #define BOARD_CAM_PIN_SIOC     5
 
 #define BOARD_CAM_PIN_D0      11
-#define BOARD_CAM_PIN_D1      12
-#define BOARD_CAM_PIN_D2      13
-#define BOARD_CAM_PIN_D3      14
-#define BOARD_CAM_PIN_D4      16
-#define BOARD_CAM_PIN_D5      17
-#define BOARD_CAM_PIN_D6      18
-#define BOARD_CAM_PIN_D7      21
+#define BOARD_CAM_PIN_D1       9
+#define BOARD_CAM_PIN_D2       8
+#define BOARD_CAM_PIN_D3      10
+#define BOARD_CAM_PIN_D4      12
+#define BOARD_CAM_PIN_D5      18
+#define BOARD_CAM_PIN_D6      17
+#define BOARD_CAM_PIN_D7      16
 
 #define BOARD_CAM_PIN_VSYNC    6
 #define BOARD_CAM_PIN_HREF     7
-#define BOARD_CAM_PIN_PCLK     8
+#define BOARD_CAM_PIN_PCLK    13
 
 /* 触发按键：直接复用板载 BOOT 键，不加器件。
  * GPIO0 是 strapping 脚，只在启动瞬间决定启动模式，起来以后当普通输入用没问题，
