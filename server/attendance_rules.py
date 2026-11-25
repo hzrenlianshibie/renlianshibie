@@ -1,0 +1,250 @@
+# -*- coding: utf-8 -*-
+"""考勤规则层：把"认出是谁"变成"这条记录算什么"。
+
+这是 B 线（服务端）唯一对外入口：A 线识别成功之后调用 record()，
+由它判定上班/下班、迟到/早退/漏卡，并写库。
+
+契约见 docs/api.md 第 9 节。这里只做判定和落库，不做识别、不校验人员是否存在。
+
+时间一律按东八区（Asia/Shanghai）切天，不依赖机器本地时区。
+"""
+import sqlite3
+from datetime import datetime, timedelta, timezone
+
+CN = timezone(timedelta(hours=8))
+
+DEFAULT_START = "09:00"
+DEFAULT_END = "18:00"
+DEFAULT_GRACE = 10
+
+# 判定窗：上下班时间前后各 120 分钟内的卡，才算得上上班/下班
+WINDOW_MIN = 120
+
+
+# ------------------------------------------------------------------ 表结构
+def ensure_tables(c):
+    """幂等地补表和补列，老库能直接升上来。"""
+    c.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS shifts (
+            member_id      INTEGER NOT NULL,
+            effective_from TEXT    NOT NULL,
+            work_start     TEXT    NOT NULL DEFAULT '09:00',
+            work_end       TEXT    NOT NULL DEFAULT '18:00',
+            grace_min      INTEGER NOT NULL DEFAULT 10,
+            PRIMARY KEY (member_id, effective_from)
+        );
+        """
+    )
+
+    have = {r[1] for r in c.execute("PRAGMA table_info(records)").fetchall()}
+    add = {
+        "kind": "TEXT",
+        "status": "TEXT",
+        "work_date": "TEXT",
+        "late_min": "INTEGER DEFAULT 0",
+        "source": "TEXT DEFAULT 'device'",
+        "edited": "INTEGER DEFAULT 0",
+        "operator": "TEXT",
+        "reason": "TEXT",
+    }
+    for col, typ in add.items():
+        if col not in have:
+            c.execute(f"ALTER TABLE records ADD COLUMN {col} {typ}")
+
+    c.execute("CREATE INDEX IF NOT EXISTS idx_records_day ON records(member_id, work_date)")
+
+
+# ------------------------------------------------------------------ 时间工具
+def hhmm(ts):
+    return datetime.fromtimestamp(ts, CN).strftime("%H:%M")
+
+
+def work_date_of(ts):
+    return datetime.fromtimestamp(ts, CN).strftime("%Y-%m-%d")
+
+
+def to_minutes(text):
+    h, m = text.split(":")
+    return int(h) * 60 + int(m)
+
+
+def minutes_since_start(ts, work_date):
+    """ts 相对当天 00:00 的分钟数，方便做窗口比较。"""
+    d0 = datetime.strptime(work_date, "%Y-%m-%d").replace(tzinfo=CN)
+    return int((datetime.fromtimestamp(ts, CN) - d0).total_seconds() // 60)
+
+
+# ------------------------------------------------------------------ 班次
+def get_shift(c, member_id, work_date):
+    """取生效中的班次；没配就用默认 09:00—18:00、宽限 10 分钟。"""
+    row = c.execute(
+        "SELECT work_start, work_end, grace_min FROM shifts"
+        " WHERE member_id=? AND effective_from<=? ORDER BY effective_from DESC LIMIT 1",
+        (member_id, work_date),
+    ).fetchone()
+    if row:
+        return {"work_start": row["work_start"], "work_end": row["work_end"],
+                "grace_min": row["grace_min"], "shift": "custom"}
+    return {"work_start": DEFAULT_START, "work_end": DEFAULT_END,
+            "grace_min": DEFAULT_GRACE, "shift": "default"}
+
+
+def set_shift(c, member_id, work_start, work_end, grace_min, effective_from):
+    c.execute(
+        "INSERT INTO shifts(member_id,effective_from,work_start,work_end,grace_min)"
+        " VALUES(?,?,?,?,?)"
+        " ON CONFLICT(member_id,effective_from) DO UPDATE SET"
+        " work_start=excluded.work_start, work_end=excluded.work_end, grace_min=excluded.grace_min",
+        (member_id, effective_from, work_start, work_end, grace_min),
+    )
+
+
+# ------------------------------------------------------------------ 判定
+def classify(ts, work_date, shift):
+    """落在上班窗 → in；落在下班窗 → out；都不落 → abnormal。"""
+    m = minutes_since_start(ts, work_date)
+    start = to_minutes(shift["work_start"])
+    end = to_minutes(shift["work_end"])
+
+    d_in = abs(m - start)
+    d_out = abs(m - end)
+
+    if d_in <= WINDOW_MIN and d_in <= d_out:
+        return "in"
+    if d_out <= WINDOW_MIN:
+        return "out"
+    return "abnormal"
+
+
+def day_state(c, member_id, work_date, shift):
+    """按当天已有的 in/out 重新算状态，返回 (status, late_min, early_min, missing)。"""
+    rows = c.execute(
+        "SELECT kind, ts FROM records WHERE member_id=? AND work_date=? AND kind IN ('in','out')",
+        (member_id, work_date),
+    ).fetchall()
+    in_ts = min((r["ts"] for r in rows if r["kind"] == "in"), default=None)
+    out_ts = max((r["ts"] for r in rows if r["kind"] == "out"), default=None)
+
+    start = to_minutes(shift["work_start"])
+    end = to_minutes(shift["work_end"])
+    grace = int(shift["grace_min"])
+
+    late_min = 0
+    early_min = 0
+    missing = "none"
+
+    if in_ts is None and out_ts is None:
+        return "abnormal", 0, 0, "none"
+    if in_ts is None:
+        missing = "in"
+    if out_ts is None:
+        missing = "out"
+
+    if in_ts is not None:
+        late_min = max(0, minutes_since_start(in_ts, work_date) - start - grace)
+    if out_ts is not None:
+        early_min = max(0, end - minutes_since_start(out_ts, work_date))
+
+    if missing != "none":
+        status = "missing"
+    elif late_min > 0:
+        status = "late"
+    elif early_min > 0:
+        status = "early_leave"
+    else:
+        status = "normal"
+
+    return status, late_min, early_min, missing
+
+
+# ------------------------------------------------------------------ 对外入口
+def record(c, member_id, name, ts, similarity=None, source="device",
+           device_id="cam-01", operator=None, reason=None):
+    """把一次识别结果变成一条考勤记录。**有副作用**：会写 records 表。
+
+    返回可直接拼进 /recognize 的字段：
+        {"record_id":12,"kind":"in","status":"normal","duplicate":false,
+         "work_date":"2026-11-18","late_min":0,"shift":"default"}
+    """
+    if source == "manual" and not reason:
+        raise ValueError("补卡必须填 reason")
+
+    work_date = work_date_of(ts)
+    shift = get_shift(c, member_id, work_date)
+    kind = classify(ts, work_date, shift)
+
+    existing = c.execute(
+        "SELECT record_id, ts FROM records WHERE member_id=? AND work_date=? AND kind=?",
+        (member_id, work_date, kind),
+    ).fetchone() if kind in ("in", "out") else None
+
+    duplicate = False
+    if kind in ("in", "out") and existing:
+        duplicate = True
+        rid = int(existing["record_id"])
+        # 上班取最早：已有记录就是最早的，不动
+        # 下班取最晚：新的更晚，就把时间更新过去
+        if kind == "out" and ts > existing["ts"]:
+            c.execute("UPDATE records SET ts=?, received_at=?, similarity=? WHERE record_id=?",
+                      (ts, ts, similarity, rid))
+    else:
+        cur = c.execute(
+            "INSERT INTO records(device_id,event_id,member_id,name,ts,received_at,similarity,"
+            "mode,late_s,kind,work_date,source,operator,reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (device_id, f"rec-{member_id}-{ts}-{kind}", member_id, name, ts, ts, similarity,
+             "checkin", 0, kind, work_date, source, operator, reason),
+        )
+        rid = int(cur.lastrowid)
+
+    status, late_min, _early, _missing = day_state(c, member_id, work_date, shift)
+
+    # 当天所有有效记录的状态一起刷，保证 summary 和 records 对得上
+    c.execute("UPDATE records SET status=?, late_min=? WHERE member_id=? AND work_date=?",
+              (status, late_min, member_id, work_date))
+
+    return {
+        "record_id": rid,
+        "kind": kind,
+        "status": status,
+        "duplicate": duplicate,
+        "work_date": work_date,
+        "late_min": late_min,
+        "shift": shift["shift"],
+    }
+
+
+def summary(c, frm, to, member_id=None):
+    """按天汇总：上下班时间、在岗时长、状态。"""
+    sql = ("SELECT member_id, name, work_date,"
+           " MIN(CASE WHEN kind='in'  THEN ts END) AS in_ts,"
+           " MAX(CASE WHEN kind='out' THEN ts END) AS out_ts,"
+           " MAX(status) AS status, MAX(late_min) AS late_min"
+           " FROM records WHERE work_date>=? AND work_date<=?")
+    args = [frm, to]
+    if member_id:
+        sql += " AND member_id=?"
+        args.append(int(member_id))
+    sql += " GROUP BY member_id, work_date ORDER BY work_date DESC, member_id"
+
+    items = []
+    for r in c.execute(sql, args).fetchall():
+        in_ts, out_ts = r["in_ts"], r["out_ts"]
+        duration = int((out_ts - in_ts) // 60) if in_ts and out_ts else None
+        missing = "none"
+        if in_ts is None:
+            missing = "in"
+        elif out_ts is None:
+            missing = "out"
+        items.append({
+            "member_id": r["member_id"],
+            "name": r["name"],
+            "work_date": r["work_date"],
+            "in_time": hhmm(in_ts) if in_ts else None,
+            "out_time": hhmm(out_ts) if out_ts else None,
+            "duration_min": duration,
+            "status": r["status"],
+            "late_min": r["late_min"] or 0,
+            "missing": missing,
+        })
+    return items

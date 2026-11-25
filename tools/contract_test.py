@@ -85,6 +85,12 @@ def get(base, path):
         return r.read(), r.headers
 
 
+def get_json(base, path):
+    """GET 并解析 JSON——get() 返回的是 (body, headers)。"""
+    body, _headers = get(base, path)
+    return json.loads(body.decode())
+
+
 def main():
     # 临时目录放在工作区内：沙箱不允许往系统临时目录写文件，服务端建库会失败
     tmp = ROOT / "_work" / "contract_tmp"
@@ -199,6 +205,71 @@ def main():
               r.get("code") == 0 and r["data"]["name"] is None, str(r.get("data")))
         check("§9 识别", "带 reason 说明为什么没认出来", r["data"].get("reason") in ("no_face", "no_match"),
               str(r["data"].get("reason")))
+
+        # ---- §9 考勤规则（v3）：用后台补卡来测判定，不依赖人脸
+        DAY = "2030-01-02"
+        post(base, "/api/v1/members", {"member_id": 901, "name": "规则测试",
+                                       "enrolled_at": 1893456000, "feature_version": "test"})
+
+        shift = {"items": [{"member_id": 901, "work_start": "09:00", "work_end": "18:00",
+                            "grace_min": 10, "effective_from": "2029-01-01"}]}
+        s1 = post(base, "/api/v1/shifts", shift)
+        check("§9 规则", "班次可导入", s1.get("code") == 0 and s1["data"]["saved"] == 1, str(s1))
+
+        s2 = post(base, "/api/v1/shifts", shift)
+        g = get_json(base, "/api/v1/shifts?member_id=901")
+        check("§9 规则", "重复导入覆盖不新增",
+              s2["data"]["saved"] == 1 and g["data"]["count"] == 1, str(g["data"]))
+
+        m0 = post(base, "/api/v1/records/manual", {"member_id": 901, "work_date": DAY,
+                                                   "time": "09:05", "kind": "in", "operator": "admin"})
+        check("§9 规则", "补卡不填原因返回 1001", m0.get("code") == 1001, str(m0))
+
+        m1 = post(base, "/api/v1/records/manual", {"member_id": 901, "work_date": DAY,
+                                                   "time": "09:05", "kind": "in",
+                                                   "reason": "忘带工牌", "operator": "admin"})
+        check("§9 规则", "补上班卡判定为 in", m1.get("code") == 0 and m1["data"]["kind"] == "in", str(m1))
+
+        m2 = post(base, "/api/v1/records/manual", {"member_id": 901, "work_date": DAY,
+                                                   "time": "09:08", "kind": "in",
+                                                   "reason": "再补一次", "operator": "admin"})
+        check("§9 规则", "同天再补上班卡被判重复且是同一记录",
+              m2["data"]["duplicate"] is True and m2["data"]["record_id"] == m1["data"]["record_id"],
+              f"{m1['data']} vs {m2['data']}")
+
+        m3 = post(base, "/api/v1/records/manual", {"member_id": 901, "work_date": DAY,
+                                                   "time": "18:30", "kind": "out",
+                                                   "reason": "补下班", "operator": "admin"})
+        check("§9 规则", "上下班齐了判正常", m3["data"]["status"] == "normal", str(m3["data"]))
+
+        sm = get_json(base, f"/api/v1/summary?from={DAY}&to={DAY}&member_id=901")
+        item = (sm["data"]["items"] or [{}])[0]
+        check("§9 规则", "汇总在岗时长 = 下班 - 上班",
+              item.get("duration_min") == 565, str(item))     # 09:05 → 18:30
+        check("§9 规则", "汇总里状态与记录一致", item.get("status") == "normal", str(item))
+
+        # 窗口外的卡
+        m4 = post(base, "/api/v1/records/manual", {"member_id": 901, "work_date": "2030-01-03",
+                                                   "time": "13:20", "kind": "in",
+                                                   "reason": "午休路过", "operator": "admin"})
+        check("§9 规则", "两次班次窗口之外的卡判异常", m4["data"]["kind"] == "abnormal", str(m4["data"]))
+
+        # 只有上班没有下班
+        post(base, "/api/v1/records/manual", {"member_id": 901, "work_date": "2030-01-04",
+                                              "time": "09:00", "kind": "in",
+                                              "reason": "只打上午", "operator": "admin"})
+        sm2 = get_json(base, "/api/v1/summary?from=2030-01-04&to=2030-01-04&member_id=901")
+        it2 = (sm2["data"]["items"] or [{}])[0]
+        check("§9 规则", "缺下班卡时 missing=out 且时长为空",
+              it2.get("missing") == "out" and it2.get("duration_min") is None, str(it2))
+
+        # 没配班次的人走默认
+        post(base, "/api/v1/members", {"member_id": 902, "name": "无班次",
+                                       "enrolled_at": 1893456000, "feature_version": "test"})
+        m5 = post(base, "/api/v1/records/manual", {"member_id": 902, "work_date": "2030-01-05",
+                                                   "time": "09:00", "kind": "in",
+                                                   "reason": "测试默认班次", "operator": "admin"})
+        check("§9 规则", "没配班次走默认 09:00—18:00", m5["data"]["shift"] == "default", str(m5["data"]))
 
     finally:
         proc.terminate()

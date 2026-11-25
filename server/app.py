@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python
+#!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """人脸考勤机 v0 服务端。
 
@@ -19,13 +19,15 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import Body, FastAPI, File, Form, Request, UploadFile
+from fastapi import Body, FastAPI, File, Form, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 try:
     from . import recognizer as recog   # uvicorn server.app:app
+    from . import attendance_rules as rules
 except ImportError:
     import recognizer as recog          # python server/app.py
+    import attendance_rules as rules
 
 BASE = Path(__file__).resolve().parent
 DB_PATH = Path(os.environ.get("ATT_DB") or (BASE / "attendance.db"))  # 契约测试用环境变量指向临时库
@@ -88,6 +90,7 @@ def init_db():
             );
             """
         )
+        rules.ensure_tables(c)
 
 
 def ok(data=None):
@@ -250,13 +253,12 @@ async def recognize(image: UploadFile = File(...), device_id: str = Form("cam-01
 
     mid = ensure_member(r["name"])
     with conn() as c:
-        c.execute("INSERT INTO records(device_id,event_id,member_id,name,ts,received_at,similarity,mode,late_s)"
-                  " VALUES(?,?,?,?,?,?,?,?,?)",
-                  (device_id, str(uuid.uuid4()), mid, r["name"], now, now, r["similarity"], "checkin", 0))
-        rid = c.execute("SELECT last_insert_rowid() AS r").fetchone()["r"]
+        # 规则层：判定上班/下班、迟到/早退/漏卡，并写库（契约 v3 §9）
+        fields = rules.record(c, member_id=mid, name=r["name"], ts=now,
+                              similarity=r["similarity"], device_id=device_id)
 
     return ok({"name": r["name"], "member_id": mid, "similarity": r["similarity"],
-               "record_id": rid, "elapsed_ms": elapsed, "backend": r.get("backend")})
+               "elapsed_ms": elapsed, "backend": r.get("backend"), **fields})
 
 
 # ------------------------------------------------------------------ 查询
@@ -280,20 +282,100 @@ def query_records(frm, to, member_id, limit=200):
 
     c = conn()
     total = c.execute("SELECT COUNT(*) AS n FROM records" + where, cond).fetchone()["n"]
-    sql = ("SELECT record_id,member_id,name,ts,received_at,similarity,mode,late_s FROM records"
+    sql = ("SELECT record_id,member_id,name,ts,received_at,similarity,mode,late_s,"
+           "kind,status,source,work_date,late_min,edited FROM records"
            + where + " ORDER BY ts DESC LIMIT ?")
     rows = [dict(r) for r in c.execute(sql, cond + [int(limit)]).fetchall()]
+    for r in rows:
+        r["edited"] = bool(r.get("edited"))
     return total, rows
 
 
 @app.get("/api/v1/records")
-async def records(frm: str = None, to: str = None, member_id: int = None, limit: int = 200):
+async def records(frm: str = Query(None, alias="from"), to: str = None, member_id: int = None, limit: int = 200):
     total, rows = query_records(frm, to, member_id, limit)
     return ok({"total": total, "items": rows, "returned": len(rows)})
 
 
+# ------------------------------------------------------------------ 考勤规则（v3）
+@app.get("/api/v1/shifts")
+async def get_shifts(member_id: int = None):
+    c = conn()
+    sql = "SELECT member_id,effective_from,work_start,work_end,grace_min FROM shifts"
+    args = []
+    if member_id:
+        sql += " WHERE member_id=?"
+        args.append(int(member_id))
+    sql += " ORDER BY effective_from DESC"
+    items = [dict(r) for r in c.execute(sql, args).fetchall()]
+    return ok({"items": items, "count": len(items)})
+
+
+@app.post("/api/v1/shifts")
+async def post_shifts(body: dict = Body(...)):
+    items = body.get("items") or [body]
+    if not isinstance(items, list) or not items:
+        return bad(1001, "items 必须是非空数组")
+    if len(items) > 200:
+        return bad(1001, "一次最多导入 200 条")
+
+    saved = 0
+    defaulted = 0
+    with conn() as c:
+        for it in items:
+            miss = need(it, "member_id", "work_start", "work_end", "effective_from")
+            if miss:
+                return bad(1001, "缺字段: " + ",".join(miss))
+            rules.set_shift(c, int(it["member_id"]), it["work_start"], it["work_end"],
+                            int(it.get("grace_min", rules.DEFAULT_GRACE)), it["effective_from"])
+            saved += 1
+            defaulted += 1 if not it.get("grace_min") else 0
+    return ok({"saved": saved})
+
+
+@app.get("/api/v1/summary")
+async def get_summary(frm: str = Query(None, alias="from"), to: str = None, member_id: int = None):
+    if not frm or not to:
+        frm = to = datetime.now(CN).strftime("%Y-%m-%d")
+    items = rules.summary(conn(), frm, to, member_id)
+    return ok({"items": items, "count": len(items)})
+
+
+@app.post("/api/v1/records/manual")
+async def manual_record(body: dict = Body(...)):
+    """后台补卡。必须填原因，落库时 source=manual（契约 §9.3）。"""
+    miss = need(body, "member_id", "work_date", "time", "kind", "reason", "operator")
+    if miss:
+        return bad(1001, "缺字段: " + ",".join(miss))
+    if body["kind"] not in ("in", "out"):
+        return bad(1001, "kind 只能是 in 或 out")
+
+    try:
+        ts = int(datetime.strptime(f"{body['work_date']} {body['time']}", "%Y-%m-%d %H:%M")
+                 .replace(tzinfo=CN).timestamp())
+    except ValueError:
+        return bad(1001, "work_date 或 time 格式不对")
+
+    c = conn()
+    row = c.execute("SELECT name FROM members WHERE member_id=?", (int(body["member_id"]),)).fetchone()
+    if not row:
+        return bad(1001, f"没有这个工号：{body['member_id']}")
+
+    try:
+        fields = rules.record(c, member_id=int(body["member_id"]), name=row["name"], ts=ts,
+                              similarity=None, source="manual", device_id="manual",
+                              operator=body["operator"], reason=body["reason"])
+        c.commit()
+    except ValueError as e:
+        return bad(1001, str(e))
+
+    return ok({"record_id": fields["record_id"], "status": fields["status"],
+               "duplicate": fields["duplicate"], "kind": fields["kind"],
+               "work_date": fields["work_date"], "shift": fields["shift"]})
+
+
 @app.get("/api/v1/export.csv")
-async def export_csv(frm: str = None, to: str = None, member_id: int = None):
+async def export_csv(frm: str = Query(None, alias="from"), to: str = None, member_id: int = None):
     lo, hi = day_range(frm, to)
     sql = ("SELECT record_id,member_id,name,ts,received_at,similarity,mode,late_s FROM records"
            " WHERE ts >= ? AND ts < ?")
