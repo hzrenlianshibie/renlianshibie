@@ -165,6 +165,61 @@ def 补卡能落库并带标记():
     assert row["source"] == "manual" and row["operator"] == "admin", dict(row)
 
 
+@case
+def 纠错提交后只登记不改数据():
+    c = fresh_db()
+    r = R.record(c, 1, "张三", ts_of("09:20"), 0.9)
+    sub = R.submit_correction(c, r["record_id"], "09:05", "机器时间快了")
+    assert sub["state"] == "pending", sub
+    row = c.execute("SELECT ts FROM records WHERE record_id=?", (r["record_id"],)).fetchone()
+    assert row["ts"] == ts_of("09:20"), "提交阶段不应该改记录"
+    assert R.list_corrections(c, "pending")[0]["correction_id"] == sub["correction_id"]
+
+
+@case
+def 纠错同意后重算状态并留痕():
+    c = fresh_db()
+    r = R.record(c, 1, "张三", ts_of("09:20"), 0.9)
+    R.record(c, 1, "张三", ts_of("18:05"), 0.9)
+    sub = R.submit_correction(c, r["record_id"], "08:55", "机器快了 25 分钟")
+    out = R.decide_correction(c, sub["correction_id"], "approve", "admin", note="核对监控")
+    assert out["state"] == "approved", out
+
+    row = c.execute("SELECT ts, kind, status, late_min, edited FROM records WHERE record_id=?",
+                    (r["record_id"],)).fetchone()
+    assert row["ts"] == ts_of("08:55"), dict(row)
+    assert row["edited"] == 1, dict(row)
+    assert row["status"] == "normal" and row["late_min"] == 0, dict(row)
+
+    audit = c.execute("SELECT old_ts, new_ts, operator FROM record_audit").fetchall()
+    assert len(audit) == 1, audit
+    assert audit[0]["old_ts"] == ts_of("09:20") and audit[0]["new_ts"] == ts_of("08:55")
+
+
+@case
+def 纠错驳回不动记录():
+    c = fresh_db()
+    r = R.record(c, 1, "张三", ts_of("09:20"), 0.9)
+    sub = R.submit_correction(c, r["record_id"], "09:05", "我觉得快了")
+    out = R.decide_correction(c, sub["correction_id"], "reject", "admin", note="监控对不上")
+    assert out["state"] == "rejected", out
+    row = c.execute("SELECT ts, edited FROM records WHERE record_id=?", (r["record_id"],)).fetchone()
+    assert row["ts"] == ts_of("09:20") and row["edited"] == 0, dict(row)
+
+
+@case
+def 同一条纠错不能处理两次():
+    c = fresh_db()
+    r = R.record(c, 1, "张三", ts_of("09:20"), 0.9)
+    sub = R.submit_correction(c, r["record_id"], "09:05", "x")
+    R.decide_correction(c, sub["correction_id"], "approve", "admin")
+    try:
+        R.decide_correction(c, sub["correction_id"], "approve", "admin")
+    except ValueError:
+        return
+    raise AssertionError("同一条纠错被处理了两次")
+
+
 def main():
     failed = 0
     for fn in CASES:

@@ -374,6 +374,45 @@ async def manual_record(body: dict = Body(...)):
                "work_date": fields["work_date"], "shift": fields["shift"]})
 
 
+# ------------------------------------------------------------------ 纠错（v3 §9.4）
+@app.post("/api/v1/corrections")
+async def submit_correction(body: dict = Body(...)):
+    miss = need(body, "record_id")
+    if miss:
+        return bad(1001, "缺字段: " + ",".join(miss))
+    c = conn()
+    try:
+        out = rules.submit_correction(c, body["record_id"], body.get("claimed_time"),
+                                      body.get("reason"), body.get("submitted_by"))
+        c.commit()
+    except (LookupError, ValueError) as e:
+        return bad(1001, str(e))
+    return ok(out)
+
+
+@app.get("/api/v1/corrections")
+async def list_corrections(state: str = None):
+    items = rules.list_corrections(conn(), state)
+    for it in items:
+        it["claimed_time"] = rules.hhmm(it["claimed_ts"]) if it.get("claimed_ts") else None
+    return ok({"items": items, "count": len(items)})
+
+
+@app.patch("/api/v1/corrections/{correction_id}")
+async def decide_correction(correction_id: int, body: dict = Body(...)):
+    miss = need(body, "action", "operator")
+    if miss:
+        return bad(1001, "缺字段: " + ",".join(miss))
+    c = conn()
+    try:
+        out = rules.decide_correction(c, correction_id, body["action"], body["operator"],
+                                      body.get("new_time"), body.get("note"))
+        c.commit()
+    except (LookupError, ValueError) as e:
+        return bad(1001, str(e))
+    return ok(out)
+
+
 @app.get("/api/v1/export.csv")
 async def export_csv(frm: str = Query(None, alias="from"), to: str = None, member_id: int = None):
     lo, hi = day_range(frm, to)

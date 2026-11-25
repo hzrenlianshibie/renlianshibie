@@ -91,6 +91,17 @@ def get_json(base, path):
     return json.loads(body.decode())
 
 
+def patch(base, path, payload):
+    req = urllib.request.Request(
+        base + path, data=json.dumps(payload, ensure_ascii=False).encode(),
+        method="PATCH", headers={"Content-Type": "application/json; charset=utf-8"})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        return {"http": e.code}
+
+
 def main():
     # 临时目录放在工作区内：沙箱不允许往系统临时目录写文件，服务端建库会失败
     tmp = ROOT / "_work" / "contract_tmp"
@@ -270,6 +281,32 @@ def main():
                                                    "time": "09:00", "kind": "in",
                                                    "reason": "测试默认班次", "operator": "admin"})
         check("§9 规则", "没配班次走默认 09:00—18:00", m5["data"]["shift"] == "default", str(m5["data"]))
+
+        # ---- §9 纠错：提交 → 管理员同意 → 记录被改且留痕
+        DAY2 = "2030-01-06"
+        p1 = post(base, "/api/v1/records/manual", {"member_id": 901, "work_date": DAY2,
+                                                   "time": "09:20", "kind": "in",
+                                                   "reason": "测试纠错", "operator": "admin"})
+        c1 = post(base, "/api/v1/corrections", {"record_id": p1["data"]["record_id"],
+                                                "claimed_time": "09:05", "reason": "机器快了 15 分钟"})
+        check("§9 纠错", "提交纠错后状态为 pending",
+              c1.get("code") == 0 and c1["data"]["state"] == "pending", str(c1))
+
+        pend = get_json(base, "/api/v1/corrections?state=pending")
+        check("§9 纠错", "待处理列表能查到", pend["data"]["count"] >= 1, str(pend["data"]["count"]))
+
+        a1 = patch(base, f"/api/v1/corrections/{c1['data']['correction_id']}",
+                   {"action": "approve", "operator": "admin", "note": "核对监控"})
+        check("§9 纠错", "同意后状态为 approved",
+              a1.get("code") == 0 and a1["data"]["state"] == "approved", str(a1))
+
+        recs = get_json(base, f"/api/v1/records?from={DAY2}&to={DAY2}&member_id=901")
+        item = (recs["data"]["items"] or [{}])[0]
+        check("§9 纠错", "改过的记录带 edited 标记", item.get("edited") is True, str(item))
+
+        a2 = patch(base, f"/api/v1/corrections/{c1['data']['correction_id']}",
+                   {"action": "approve", "operator": "admin"})
+        check("§9 纠错", "同一条纠错不能处理两次", a2.get("code") == 1001, str(a2))
 
     finally:
         proc.terminate()

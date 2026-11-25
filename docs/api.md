@@ -11,9 +11,10 @@
 | v1 | 11/11 上午 | 初版冻结：`/attendance`、`/event`、`/members`、`/heartbeat`、`/records`、`/export.csv` | 设备端识别，设备自己记账 |
 | v2 | 11/11 下午 | 新增 `/recognize`；`/attendance` 标记废弃 | 识别搬到云端，改为"设备发图、云端记账" |
 | v3 | 11/18 | `/recognize` 与 `/records` 增加 `kind`/`status`/`duplicate`；新增 `/shifts`、`/records/manual`、`/corrections`、`/summary` | 产品重心从"认出是谁"转到"记对考勤"（11/16 会议） |
+| v3.1 | 11/25 | **§9 全部实现**：`server/attendance_rules.py` + `/shifts`、`/records/manual`、`/corrections`、`/summary`；查询接口支持文档里写的 `from=` 参数 | 契约测试从 19 条扩到 35 条，全过 |
 
 **改约规则**：字段只加不改；必须改语义时，bump 版本、写进上表、两人同时确认。
-每次改完跑 `py -3.13 tools/contract_test.py`，现有 19 条必须全绿；v3 新增条款要同步补进测试，补完再改这个数字。
+每次改完跑 `py -3.13 tools/contract_test.py`，**现有 35 条必须全绿**；新增条款要同步补进测试。
 
 设备端（甲）与服务端（乙）唯一的耦合点。**字段只加不改，语义不改。**
 

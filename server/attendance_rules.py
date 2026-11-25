@@ -9,6 +9,7 @@
 时间一律按东八区（Asia/Shanghai）切天，不依赖机器本地时区。
 """
 import sqlite3
+import time
 from datetime import datetime, timedelta, timezone
 
 CN = timezone(timedelta(hours=8))
@@ -33,6 +34,28 @@ def ensure_tables(c):
             work_end       TEXT    NOT NULL DEFAULT '18:00',
             grace_min      INTEGER NOT NULL DEFAULT 10,
             PRIMARY KEY (member_id, effective_from)
+        );
+        CREATE TABLE IF NOT EXISTS corrections (
+            correction_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            record_id     INTEGER NOT NULL,
+            claimed_ts    INTEGER,
+            reason        TEXT,
+            state         TEXT NOT NULL DEFAULT 'pending',
+            submitted_at  INTEGER NOT NULL,
+            decided_at    INTEGER,
+            operator      TEXT,
+            note          TEXT
+        );
+        CREATE TABLE IF NOT EXISTS record_audit (
+            audit_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+            record_id  INTEGER NOT NULL,
+            old_ts     INTEGER,
+            new_ts     INTEGER,
+            old_kind   TEXT,
+            new_kind   TEXT,
+            operator   TEXT,
+            note       TEXT,
+            at         INTEGER NOT NULL
         );
         """
     )
@@ -248,3 +271,95 @@ def summary(c, frm, to, member_id=None):
             "missing": missing,
         })
     return items
+
+
+# ------------------------------------------------------------------ 纠错
+def submit_correction(c, record_id, claimed_time, reason, submitted_by=None):
+    """打卡人提交"这条时间不对"。只登记，不改数据，等管理员处理。"""
+    rec = c.execute("SELECT record_id, work_date FROM records WHERE record_id=?",
+                    (int(record_id),)).fetchone()
+    if not rec:
+        raise LookupError(f"没有这条记录：{record_id}")
+
+    claimed_ts = None
+    if claimed_time:
+        try:
+            claimed_ts = int(datetime.strptime(f"{rec['work_date']} {claimed_time}",
+                                               "%Y-%m-%d %H:%M").replace(tzinfo=CN).timestamp())
+        except ValueError:
+            raise ValueError("claimed_time 格式应为 HH:MM")
+
+    now = int(time.time())
+    cur = c.execute(
+        "INSERT INTO corrections(record_id,claimed_ts,reason,state,submitted_at)"
+        " VALUES(?,?,?,'pending',?)",
+        (int(record_id), claimed_ts, reason or "", now),
+    )
+    c.execute("UPDATE corrections SET note=? WHERE correction_id=?",
+              (submitted_by, cur.lastrowid))
+    return {"correction_id": int(cur.lastrowid), "state": "pending", "claimed_ts": claimed_ts}
+
+
+def list_corrections(c, state=None):
+    sql = ("SELECT c.correction_id, c.record_id, c.claimed_ts, c.reason, c.state,"
+           " c.submitted_at, c.decided_at, c.operator, c.note,"
+           " r.name, r.member_id, r.work_date, r.ts AS record_ts, r.kind"
+           " FROM corrections c LEFT JOIN records r ON r.record_id = c.record_id")
+    args = []
+    if state:
+        sql += " WHERE c.state=?"
+        args.append(state)
+    sql += " ORDER BY c.correction_id DESC"
+    return [dict(r) for r in c.execute(sql, args).fetchall()]
+
+
+def decide_correction(c, correction_id, action, operator, new_time=None, note=None):
+    """管理员处理：approve 改时间并重算状态，reject 只标记。每次改动都写审计。"""
+    if action not in ("approve", "reject"):
+        raise ValueError("action 只能是 approve 或 reject")
+
+    cor = c.execute("SELECT * FROM corrections WHERE correction_id=?",
+                    (int(correction_id),)).fetchone()
+    if not cor:
+        raise LookupError(f"没有这条纠错：{correction_id}")
+    if cor["state"] != "pending":
+        raise ValueError(f"这条已经处理过了（{cor['state']}）")
+
+    now = int(time.time())
+
+    if action == "reject":
+        c.execute("UPDATE corrections SET state='rejected', decided_at=?, operator=?, note=? "
+                  "WHERE correction_id=?", (now, operator, note, int(correction_id)))
+        return {"correction_id": int(correction_id), "state": "rejected"}
+
+    rec = c.execute("SELECT record_id, member_id, ts, work_date, kind FROM records"
+                    " WHERE record_id=?", (cor["record_id"],)).fetchone()
+    if not rec:
+        raise LookupError("记录已经不存在了")
+
+    target_ts = cor["claimed_ts"]
+    if new_time:
+        target_ts = int(datetime.strptime(f"{rec['work_date']} {new_time}",
+                                          "%Y-%m-%d %H:%M").replace(tzinfo=CN).timestamp())
+    if target_ts is None:
+        raise ValueError("approve 需要给 new_time 或提交时带 claimed_time")
+
+    shift = get_shift(c, rec["member_id"], rec["work_date"])
+    new_kind = classify(target_ts, rec["work_date"], shift)
+
+    c.execute("UPDATE records SET ts=?, kind=?, edited=1 WHERE record_id=?",
+              (target_ts, new_kind, rec["record_id"]))
+    c.execute("INSERT INTO record_audit(record_id,old_ts,new_ts,old_kind,new_kind,operator,note,at)"
+              " VALUES(?,?,?,?,?,?,?,?)",
+              (rec["record_id"], rec["ts"], target_ts, rec["kind"], new_kind, operator, note, now))
+
+    status, late_min, _e, _m = day_state(c, rec["member_id"], rec["work_date"], shift)
+    c.execute("UPDATE records SET status=?, late_min=? WHERE member_id=? AND work_date=?",
+              (status, late_min, rec["member_id"], rec["work_date"]))
+
+    c.execute("UPDATE corrections SET state='approved', decided_at=?, operator=?, note=? "
+              "WHERE correction_id=?", (now, operator, note, int(correction_id)))
+
+    return {"correction_id": int(correction_id), "state": "approved",
+            "record_id": rec["record_id"], "new_ts": target_ts,
+            "kind": new_kind, "status": status}
