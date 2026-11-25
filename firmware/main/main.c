@@ -20,6 +20,7 @@
 
 #include "app.h"
 #include "app_display.h"
+#include "app_queue.h"
 #include "app_trigger.h"
 #include "esp_chip_info.h"
 #include "esp_flash.h"
@@ -90,6 +91,8 @@ void app_main(void)
         return;
     }
 
+    app_queue_init();
+
     if (app_trigger_init() != ESP_OK) {
         ESP_LOGW(TAG, "按键没配好，只剩视觉触发");
     }
@@ -106,12 +109,30 @@ void app_main(void)
     int ok = 0, fail = 0, skipped = 0, consecutive_err = 0;
 
     while (1) {
+        /* 先补传积压。断网期间攒下来的帧在这里按顺序发出去。 */
+        size_t qlen = 0;
+        const uint8_t *qbuf = app_queue_head(&qlen);
+        if (qbuf) {
+            recog_result_t qr;
+            if (upload_frame(qbuf, qlen, &qr) == ESP_OK) {
+                app_queue_pop();
+                ok++;
+                consecutive_err = 0;
+                ESP_LOGI(TAG, "补传成功，队列还剩 %d 帧", app_queue_len());
+                show_result(&qr);
+            } else {
+                consecutive_err++;
+                ESP_LOGW(TAG, "补传失败，队列还有 %d 帧", app_queue_len());
+                vTaskDelay(pdMS_TO_TICKS(1000));
+            }
+        }
+
         trigger_src_t src = app_trigger_wait(CONFIG_CAM_TRIGGER_TIMEOUT_MS);
 
         if (src == TRIGGER_NONE) {
             /* 超时说明这段时间没人靠近。用来看设备是否还活着、信号有没有掉。 */
-            ESP_LOGI(TAG, "空闲。RSSI = %d dBm，累计 成功 %d / 失败 %d",
-                     wifi_rssi(), ok, fail);
+            ESP_LOGI(TAG, "空闲。RSSI = %d dBm，累计 成功 %d / 失败 %d / 待补传 %d",
+                     wifi_rssi(), ok, fail, app_queue_len());
             continue;
         }
 
@@ -137,7 +158,6 @@ void app_main(void)
 
         recog_result_t r;
         esp_err_t up = upload_frame(jpg, jpg_len, &r);
-        free(jpg);
 
         if (up == ESP_OK && r.code == 0) {
             show_result(&r);
@@ -151,8 +171,11 @@ void app_main(void)
             fail++;
             consecutive_err++;
             ESP_LOGE(TAG, "上传失败，连续 %d 次", consecutive_err);
-            app_display_show(DISP_OFFLINE, "网络不稳", "重试中");
+            /* 网络问题才有必要缓存；服务端回 code!=0 说明它收到了，不该重发 */
+            app_queue_push(jpg, jpg_len);
+            app_display_show(DISP_OFFLINE, "网络不稳", "已缓存，稍后补传");
         }
+        free(jpg);
 
         /* 重置差分基线：不重置的话，下一个人来的时候画面早就"稳定"了，触发不了 */
         app_trigger_reset();
