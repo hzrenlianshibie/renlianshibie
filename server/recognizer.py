@@ -26,6 +26,10 @@ REC_MODEL = ROOT / "models" / "face_recognition_sface_2021dec.onnx"
 # 换摄像头/换板子必须重标，这个数不能跨设备搬。
 THRESHOLD = float(os.environ.get("RECOG_THRESHOLD", "0.55"))
 
+# 距离门限：人脸框宽度（像素）低于这个数就判 too_far，不记账（契约 §9.8）。
+# 110 来自实测：VGA 下人脸够 110 px，同人分数才稳定在 0.70—0.90。
+MIN_FACE_WIDTH = float(os.environ.get("MIN_FACE_WIDTH", "110"))
+
 _det = None
 _rec = None
 _cache = {"mtime": -1.0, "db": {}}
@@ -68,24 +72,27 @@ def _db():
 
 
 def _embed(img_bytes):
-    """一帧图 → (512?不,128 维特征) ；没检测到脸返回 None。"""
+    """一帧图 → (128 维特征, 人脸框宽度)；没检测到脸返回 (None, 0)。
+
+    宽度是给"距离门限"用的：离得远的人脸小，分数不可信，宁可拒掉。
+    """
     import cv2
 
     buf = np.frombuffer(img_bytes, dtype=np.uint8)
     img = cv2.imdecode(buf, cv2.IMREAD_COLOR)
     if img is None:
-        return None
+        return None, 0
 
     det, rec = _models()
     h, w = img.shape[:2]
     det.setInputSize((w, h))
     _, faces = det.detect(img)
     if faces is None or len(faces) == 0:
-        return None
+        return None, 0
 
     face = sorted(faces, key=lambda f: f[2] * f[3], reverse=True)[0]
     aligned = rec.alignCrop(img, face)
-    return rec.feature(aligned).flatten().astype(np.float64)
+    return rec.feature(aligned).flatten().astype(np.float64), float(face[2])
 
 
 def _cosine(a, b):
@@ -94,7 +101,7 @@ def _cosine(a, b):
 
 # ---------------------------------------------------------------- 本地后端
 def _recognize_local(img_bytes):
-    feat = _embed(img_bytes)
+    feat, face_w = _embed(img_bytes)
     if feat is None:
         return {"name": None, "similarity": 0.0, "reason": "no_face", "backend": "local"}
 
@@ -104,10 +111,16 @@ def _recognize_local(img_bytes):
         if score > best_score:
             best_name, best_score = name, score
 
+    # 距离门限：脸太小就当没认出来（契约 §9.8），不记账
+    if face_w < MIN_FACE_WIDTH:
+        return {"name": None, "similarity": round(best_score, 3), "reason": "too_far",
+                "face_w": round(face_w), "backend": "local"}
+
     if best_score < THRESHOLD:
         return {"name": None, "similarity": round(best_score, 3),
-                "reason": "no_match", "backend": "local"}
-    return {"name": best_name, "similarity": round(best_score, 3), "backend": "local"}
+                "reason": "no_match", "face_w": round(face_w), "backend": "local"}
+    return {"name": best_name, "similarity": round(best_score, 3),
+            "face_w": round(face_w), "backend": "local"}
 
 
 # ---------------------------------------------------------------- 云端后端
@@ -137,7 +150,7 @@ def recognize(img_bytes):
 
 def enroll(img_bytes, name, frames=1):
     """把一张图（或几帧）加进本地库。网页注册和 demo 录入都走这里。"""
-    feat = _embed(img_bytes)
+    feat, _face_w = _embed(img_bytes)
     if feat is None:
         return False, "没检测到人脸"
 

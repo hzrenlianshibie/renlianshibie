@@ -242,14 +242,15 @@ async def recognize(image: UploadFile = File(...), device_id: str = Form("cam-01
     now = int(time.time())
 
     if not r.get("name"):
+        reason = r.get("reason")
+        etype = {"no_match": "low_similarity", "too_far": "too_far"}.get(reason, "no_face")
         with conn() as c:
             c.execute("INSERT OR IGNORE INTO events(event_id,device_id,ts,type,similarity,reason,received_at)"
                       " VALUES(?,?,?,?,?,?,?)",
-                      (str(uuid.uuid4()), device_id, now,
-                       "low_similarity" if r.get("reason") == "no_match" else "no_face",
-                       r.get("similarity"), r.get("reason"), now))
-        return ok({"name": None, "reason": r.get("reason"), "similarity": r.get("similarity"),
-                   "elapsed_ms": elapsed, "backend": r.get("backend")})
+                      (str(uuid.uuid4()), device_id, now, etype,
+                       r.get("similarity"), reason, now))
+        return ok({"name": None, "reason": reason, "similarity": r.get("similarity"),
+                   "face_w": r.get("face_w"), "elapsed_ms": elapsed, "backend": r.get("backend")})
 
     mid = ensure_member(r["name"])
     with conn() as c:
