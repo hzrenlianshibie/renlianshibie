@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>考勤管理台</title>
+<style>
+  :root{--ink:#1b2a41;--mut:#6b7a90;--line:#e3e8ef;--bg:#f6f8fb;--acc:#1b4d8f;--ok:#1a7f4b;--bad:#c0392b;--warn:#b7791f}
+  *{box-sizing:border-box}
+  body{margin:0;font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:var(--ink);background:var(--bg)}
+  header{background:#fff;border-bottom:1px solid var(--line);padding:14px 22px;display:flex;align-items:baseline;gap:14px}
+  header h1{margin:0;font-size:17px;letter-spacing:.5px}
+  header .sub{color:var(--mut);font-size:12px}
+  .wrap{padding:18px 22px;max-width:1180px;margin:0 auto}
+  .bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px}
+  input,select,button{font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:6px;background:#fff}
+  button{cursor:pointer;background:var(--acc);color:#fff;border:none}
+  button.ghost{background:#fff;color:var(--acc);border:1px solid var(--acc)}
+  button.mini{padding:3px 8px;font-size:12px}
+  .tabs{display:flex;gap:6px;margin-bottom:14px;border-bottom:1px solid var(--line)}
+  .tabs div{padding:8px 14px;cursor:pointer;color:var(--mut);border-bottom:2px solid transparent}
+  .tabs div.on{color:var(--acc);border-bottom-color:var(--acc);font-weight:600}
+  table{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+  th,td{padding:9px 12px;text-align:left;border-bottom:1px solid var(--line);font-size:13px}
+  th{background:#f0f4fa;font-weight:600;color:#33465f}
+  tr:last-child td{border-bottom:none}
+  .tag{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px}
+  .t-normal{background:#e6f6ec;color:var(--ok)}
+  .t-late{background:#fdf1dc;color:var(--warn)}
+  .t-missing,.t-abnormal{background:#fdeaea;color:var(--bad)}
+  .t-early_leave{background:#eef0fd;color:#3b4ea8}
+  .empty{padding:26px;text-align:center;color:var(--mut);background:#fff;border:1px solid var(--line);border-radius:8px}
+  .row{display:flex;gap:18px;flex-wrap:wrap}
+  .card{background:#fff;border:1px solid var(--line);border-radius:8px;padding:14px 16px;min-width:150px}
+  .card b{display:block;font-size:22px;line-height:1.2}
+  .card span{color:var(--mut);font-size:12px}
+  .err{color:var(--bad);margin:8px 0}
+  form.inline{display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:#fff;border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:14px}
+</style>
+</head>
+<body>
+<header>
+  <h1>考勤管理台</h1>
+  <span class="sub">数据来自 /api/v1 · 刷新页面即拉最新</span>
+</header>
+
+<div class="wrap">
+  <div class="tabs">
+    <div data-tab="today" class="on">今日概览</div>
+    <div data-tab="records">全部记录</div>
+    <div data-tab="shifts">班次</div>
+    <div data-tab="fix">补卡 / 纠错</div>
+  </div>
+
+  <!-- 今日概览 -->
+  <section id="today">
+    <div class="bar">
+      <label>日期 <input type="date" id="sum-date"></label>
+      <button onclick="loadSummary()">查询</button>
+      <button class="ghost" onclick="loadSummary()">刷新</button>
+    </div>
+    <div class="row" id="cards"></div>
+    <div style="height:14px"></div>
+    <div id="sum-table"></div>
+  </section>
+
+  <!-- 全部记录 -->
+  <section id="records" hidden>
+    <div class="bar">
+      <label>从 <input type="date" id="rec-from"></label>
+      <label>到 <input type="date" id="rec-to"></label>
+      <input id="rec-member" type="number" placeholder="工号（可空）" style="width:130px">
+      <button onclick="loadRecords()">查询</button>
+      <a id="csv-link" href="#"><button class="ghost" type="button">导出 CSV</button></a>
+    </div>
+    <div id="rec-table"></div>
+  </section>
+
+  <!-- 班次 -->
+  <section id="shifts" hidden>
+    <form class="inline" onsubmit="saveShift(event)">
+      <input id="sh-member" type="number" placeholder="工号" required style="width:100px">
+      <input id="sh-start" type="time" value="09:00" required>
+      <input id="sh-end" type="time" value="18:00" required>
+      <input id="sh-grace" type="number" value="10" placeholder="宽限分钟" style="width:110px">
+      <input id="sh-from" type="date" required>
+      <button type="submit">保存班次</button>
+      <span id="sh-msg" class="sub"></span>
+    </form>
+    <div id="sh-table"></div>
+  </section>
+
+  <!-- 补卡 / 纠错 -->
+  <section id="fix" hidden>
+    <form class="inline" onsubmit="manual(event)">
+      <input id="m-member" type="number" placeholder="工号" required style="width:100px">
+      <input id="m-date" type="date" required>
+      <input id="m-time" type="time" required>
+      <select id="m-kind"><option value="in">上班</option><option value="out">下班</option></select>
+      <input id="m-reason" placeholder="原因（必填）" required style="width:180px">
+      <input id="m-op" placeholder="操作人" value="admin" style="width:100px">
+      <button type="submit">补一条</button>
+      <span id="m-msg" class="sub"></span>
+    </form>
+
+    <div class="bar"><b>待处理纠错</b><button class="ghost mini" onclick="loadCorrections()">刷新</button></div>
+    <div id="corr-table"></div>
+  </section>
+
+  <div id="err" class="err"></div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const today = () => new Date().toISOString().slice(0,10);
+const STATUS = {normal:"正常",late:"迟到",early_leave:"早退",missing:"漏卡",abnormal:"异常"};
+const KIND = {in:"上班",out:"下班",abnormal:"异常卡"};
+
+function show(id, on){ document.getElementById(id).hidden = !on; }
+function fail(e){ $("#err").textContent = "出错：" + (e.message || e); }
+
+async function api(path, opt){
+  const r = await fetch(path, opt);
+  const j = await r.json();
+  if(j.code !== 0) throw new Error(j.msg || ("code " + j.code));
+  return j.data;
+}
+
+function tag(s){
+  const k = s || "abnormal";
+  return `<span class="tag t-${k}">${STATUS[k] || k}</span>`;
+}
+
+/* ---------- 今日概览 ---------- */
+async function loadSummary(){
+  try{
+    const d = $("#sum-date").value || today();
+    const data = await api(`/api/v1/summary?from=${d}&to=${d}`);
+    const items = data.items || [];
+    const late = items.filter(i => i.status === "late").length;
+    const miss = items.filter(i => i.missing !== "none").length;
+    $("#cards").innerHTML = [
+      ["今日打卡", items.length],
+      ["迟到", late],
+      ["缺卡", miss],
+    ].map(([k,v]) => `<div class="card"><b>${v}</b><span>${k}</span></div>`).join("");
+
+    if(!items.length){ $("#sum-table").innerHTML = `<div class="empty">这一天还没有记录</div>`; return; }
+    $("#sum-table").innerHTML = `<table><tr><th>工号</th><th>姓名</th><th>上班</th><th>下班</th><th>在岗</th><th>状态</th><th>迟到</th></tr>` +
+      items.map(i => `<tr>
+        <td>${i.member_id}</td><td>${i.name}</td>
+        <td>${i.in_time || "—"}</td><td>${i.out_time || "—"}</td>
+        <td>${i.duration_min == null ? "—" : (i.duration_min/60).toFixed(1)+" 小时"}</td>
+        <td>${tag(i.status)}</td><td>${i.late_min ? i.late_min+" 分" : "—"}</td></tr>`).join("") +
+      `</table>`;
+  }catch(e){ fail(e); }
+}
+
+/* ---------- 记录 ---------- */
+async function loadRecords(){
+  try{
+    const f = $("#rec-from").value || today();
+    const t = $("#rec-to").value || today();
+    const m = $("#rec-member").value;
+    let q = `/api/v1/records?from=${f}&to=${t}&limit=200`;
+    if(m) q += `&member_id=${m}`;
+    $("#csv-link").href = `/api/v1/export.csv?from=${f}&to=${t}` + (m ? `&member_id=${m}` : "");
+    const data = await api(q);
+    const items = data.items || [];
+    if(!items.length){ $("#rec-table").innerHTML = `<div class="empty">这个范围内没有记录</div>`; return; }
+    $("#rec-table").innerHTML = `<table><tr><th>#</th><th>时间</th><th>工号</th><th>姓名</th><th>类型</th><th>状态</th><th>相似度</th><th>来源</th></tr>` +
+      items.map(i => {
+        const t2 = new Date(i.ts * 1000).toLocaleTimeString("zh-CN", {hour12:false});
+        return `<tr><td>${i.record_id}</td><td>${t2}</td><td>${i.member_id}</td><td>${i.name}</td>
+          <td>${KIND[i.kind] || "—"}${i.edited ? " ·改" : ""}</td><td>${tag(i.status)}</td>
+          <td>${i.similarity == null ? "—" : Number(i.similarity).toFixed(3)}</td>
+          <td>${i.source === "manual" ? "后台补" : "设备"}</td></tr>`;
+      }).join("") + `</table><div class="sub" style="margin-top:8px">共 ${data.total} 条，显示前 ${items.length} 条</div>`;
+  }catch(e){ fail(e); }
+}
+
+/* ---------- 班次 ---------- */
+async function loadShifts(){
+  try{
+    const data = await api("/api/v1/shifts");
+    const items = data.items || [];
+    if(!items.length){ $("#sh-table").innerHTML = `<div class="empty">还没有配过班次，所有人走默认 09:00—18:00</div>`; return; }
+    $("#sh-table").innerHTML = `<table><tr><th>工号</th><th>上班</th><th>下班</th><th>宽限</th><th>生效日</th></tr>` +
+      items.map(i => `<tr><td>${i.member_id}</td><td>${i.work_start}</td><td>${i.work_end}</td>
+        <td>${i.grace_min} 分</td><td>${i.effective_from}</td></tr>`).join("") + `</table>`;
+  }catch(e){ fail(e); }
+}
+
+async function saveShift(ev){
+  ev.preventDefault();
+  try{
+    const body = {items:[{
+      member_id: Number($("#sh-member").value),
+      work_start: $("#sh-start").value,
+      work_end: $("#sh-end").value,
+      grace_min: Number($("#sh-grace").value || 10),
+      effective_from: $("#sh-from").value,
+    }]};
+    await api("/api/v1/shifts", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
+    $("#sh-msg").textContent = "已保存";
+    loadShifts();
+  }catch(e){ fail(e); }
+}
+
+/* ---------- 补卡 / 纠错 ---------- */
+async function manual(ev){
+  ev.preventDefault();
+  try{
+    const body = {
+      member_id: Number($("#m-member").value),
+      work_date: $("#m-date").value,
+      time: $("#m-time").value,
+      kind: $("#m-kind").value,
+      reason: $("#m-reason").value,
+      operator: $("#m-op").value || "admin",
+    };
+    const d = await api("/api/v1/records/manual", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
+    $("#m-msg").textContent = d.duplicate ? "已合并到当天已有记录" : "已补一条";
+    loadCorrections();
+  }catch(e){ fail(e); }
+}
+
+async function loadCorrections(){
+  try{
+    const data = await api("/api/v1/corrections?state=pending");
+    const items = data.items || [];
+    if(!items.length){ $("#corr-table").innerHTML = `<div class="empty">没有待处理的纠错</div>`; return; }
+    $("#corr-table").innerHTML = `<table><tr><th>#</th><th>记录</th><th>姓名</th><th>原时间</th><th>申请时间</th><th>理由</th><th></th></tr>` +
+      items.map(i => {
+        const old = new Date(i.record_ts * 1000).toLocaleTimeString("zh-CN", {hour12:false});
+        return `<tr><td>${i.correction_id}</td><td>${i.record_id}</td><td>${i.name || "—"}</td>
+          <td>${old}</td><td>${i.claimed_time || "—"}</td><td>${i.reason || ""}</td>
+          <td><button class="mini" onclick="decide(${i.correction_id},'approve')">同意</button>
+              <button class="mini ghost" onclick="decide(${i.correction_id},'reject')">驳回</button></td></tr>`;
+      }).join("") + `</table>`;
+  }catch(e){ fail(e); }
+}
+
+async function decide(id, action){
+  try{
+    const body = {action, operator:"admin", note:"后台处理"};
+    if(action === "approve"){
+      const t = prompt("改成几点？格式 HH:MM", "");
+      if(t) body.new_time = t;
+    }
+    const d = await api(`/api/v1/corrections/${id}`, {method:"PATCH", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
+    $("#err").textContent = "已" + (action === "approve" ? "同意" : "驳回");
+    loadCorrections();
+  }catch(e){ fail(e); }
+}
+
+/* ---------- 切页 ---------- */
+function goto(tab){
+  document.querySelectorAll(".tabs div").forEach(x => {
+    x.classList.toggle("on", x.dataset.tab === tab);
+  });
+  show("today", tab === "today"); show("records", tab === "records");
+  show("shifts", tab === "shifts"); show("fix", tab === "fix");
+  if(tab === "today") loadSummary();
+  if(tab === "records") loadRecords();
+  if(tab === "shifts") loadShifts();
+  if(tab === "fix") loadCorrections();
+  history.replaceState(null, "", "#" + tab);
+}
+
+document.querySelectorAll(".tabs div").forEach(el => {
+  el.onclick = () => goto(el.dataset.tab);
+});
+
+$("#sum-date").value = today();
+$("#rec-from").value = today();
+$("#rec-to").value = today();
+$("#sh-from").value = today();
+$("#m-date").value = today();
+goto((location.hash || "#today").slice(1));
+</script>
+</body>
+</html>

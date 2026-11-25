@@ -440,6 +440,12 @@ async def export_csv(frm: str = Query(None, alias="from"), to: str = None, membe
 
 
 # ------------------------------------------------------------------ 页面
+@app.get("/admin", response_class=HTMLResponse)
+async def admin_page():
+    """管理台：概览、记录、班次、补卡/纠错。纯前端调 API，不依赖模板引擎。"""
+    return HTMLResponse((BASE / "admin.html").read_text(encoding="utf-8"))
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index(frm: str = None, to: str = None, member_id: int = None):
     total, rows = query_records(frm, to, member_id, 500)
