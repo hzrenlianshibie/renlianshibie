@@ -254,11 +254,15 @@ def summary(c, frm, to, member_id=None):
     for r in c.execute(sql, args).fetchall():
         in_ts, out_ts = r["in_ts"], r["out_ts"]
         duration = int((out_ts - in_ts) // 60) if in_ts and out_ts else None
-        missing = "none"
-        if in_ts is None:
+        # 只有"有卡但缺一端"才算缺卡；整天只有异常卡的话，缺卡说不通
+        if in_ts is None and out_ts is None:
+            missing = "none"
+        elif in_ts is None:
             missing = "in"
         elif out_ts is None:
             missing = "out"
+        else:
+            missing = "none"
         items.append({
             "member_id": r["member_id"],
             "name": r["name"],

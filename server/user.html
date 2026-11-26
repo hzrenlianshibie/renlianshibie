@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>我的考勤</title>
+<style>
+  :root{--ink:#1b2a41;--mut:#6b7a90;--line:#e3e8ef;--bg:#f6f8fb;--acc:#1b4d8f;--ok:#1a7f4b;--bad:#c0392b;--warn:#b7791f}
+  *{box-sizing:border-box}
+  body{margin:0;font:15px/1.7 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:var(--ink);background:var(--bg)}
+  header{background:#fff;border-bottom:1px solid var(--line);padding:14px 20px}
+  header h1{margin:0;font-size:17px}
+  header .sub{color:var(--mut);font-size:12px}
+  .wrap{padding:16px 20px;max-width:760px;margin:0 auto}
+  .tabs{display:flex;gap:6px;margin-bottom:16px;border-bottom:1px solid var(--line)}
+  .tabs div{padding:9px 16px;cursor:pointer;color:var(--mut);border-bottom:2px solid transparent;font-size:14px}
+  .tabs div.on{color:var(--acc);border-bottom-color:var(--acc);font-weight:600}
+  input,button,select{font:inherit;padding:8px 11px;border:1px solid var(--line);border-radius:7px;background:#fff}
+  button{background:var(--acc);color:#fff;border:none;cursor:pointer}
+  button.ghost{background:#fff;color:var(--acc);border:1px solid var(--acc)}
+  button.mini{padding:3px 9px;font-size:12px}
+  .bar{display:flex;gap:9px;align-items:center;flex-wrap:wrap;margin-bottom:14px}
+  .card{background:#fff;border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-bottom:14px}
+  .big{font-size:20px;font-weight:600}
+  .mut{color:var(--mut);font-size:13px}
+  table{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+  th,td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--line);font-size:14px}
+  th{background:#f0f4fa;font-weight:600;color:#33465f}
+  tr:last-child td{border-bottom:none}
+  .tag{display:inline-block;padding:1px 9px;border-radius:10px;font-size:12px}
+  .t-normal{background:#e6f6ec;color:var(--ok)}
+  .t-late{background:#fdf1dc;color:var(--warn)}
+  .t-missing,.t-abnormal{background:#fdeaea;color:var(--bad)}
+  .t-early_leave{background:#eef0fd;color:#3b4ea8}
+  .empty{padding:22px;text-align:center;color:var(--mut);background:#fff;border:1px solid var(--line);border-radius:10px}
+  .err{color:var(--bad);margin:8px 0}
+  .ok{color:var(--ok);margin:8px 0}
+</style>
+</head>
+<body>
+<header>
+  <h1>我的考勤</h1>
+  <div class="sub">查自己的打卡记录 · 录人脸 · 时间不对可以提纠错</div>
+</header>
+
+<div class="wrap">
+  <div class="tabs">
+    <div data-tab="mine" class="on">我的打卡</div>
+    <div data-tab="enroll">录人脸</div>
+  </div>
+
+  <section id="mine">
+    <div class="bar">
+      <input id="who" placeholder="输入你的姓名，如 张大狗" style="width:200px">
+      <input type="date" id="day">
+      <button onclick="loadMine()">查询</button>
+    </div>
+    <div id="today-card"></div>
+    <div id="mine-table"></div>
+  </section>
+
+  <section id="enroll" hidden>
+    <div class="card">
+      <div class="big">录入我的人脸</div>
+      <div class="mut">正面、光线均匀、不要戴帽子墨镜。传一张清晰的即可，多了也认得更稳。</div>
+      <div class="bar" style="margin-top:12px">
+        <input id="en-name" placeholder="姓名" style="width:160px">
+        <input id="en-file" type="file" accept="image/*" capture="user">
+        <button onclick="doEnroll()">提交</button>
+      </div>
+      <div id="en-msg"></div>
+    </div>
+  </section>
+
+  <div id="err" class="err"></div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const today = () => new Date().toISOString().slice(0,10);
+const STATUS = {normal:"正常",late:"迟到",early_leave:"早退",missing:"漏卡",abnormal:"异常"};
+
+function show(id, on){ document.getElementById(id).hidden = !on; }
+function tag(s){ const k=s||"abnormal"; return `<span class="tag t-${k}">${STATUS[k]||k}</span>`; }
+
+async function api(path, opt){
+  const r = await fetch(path, opt);
+  const j = await r.json();
+  if(j.code !== 0) throw new Error(j.msg || ("code " + j.code));
+  return j.data;
+}
+
+async function findMember(name){
+  const d = await api(`/api/v1/members?name=${encodeURIComponent(name)}`);
+  const exact = (d.items || []).find(i => i.name === name) || (d.items || [])[0];
+  return exact;
+}
+
+async function loadMine(){
+  $("#err").textContent = "";
+  const name = $("#who").value.trim();
+  const day = $("#day").value || today();
+  if(!name){ $("#err").textContent = "先输入姓名"; return; }
+
+  try{
+    const m = await findMember(name);
+    if(!m){ $("#err").textContent = `没有找到「${name}」，先去"录人脸"注册`; return; }
+
+    const sm = await api(`/api/v1/summary?from=${day}&to=${day}&member_id=${m.member_id}`);
+    const it = (sm.items || [])[0];
+
+    if(!it){
+      $("#today-card").innerHTML = `<div class="card"><div class="big">今天还没打卡</div>
+        <div class="mut">工号 ${m.member_id} · ${m.name}</div></div>`;
+    }else{
+      $("#today-card").innerHTML = `<div class="card">
+        <div class="big">${it.in_time || "—"} 上班 · ${it.out_time || "—"} 下班</div>
+        <div class="mut">在岗 ${it.duration_min == null ? "不完整" : (it.duration_min/60).toFixed(1)+" 小时"}
+          · ${STATUS[it.status] || it.status}${it.late_min ? " · 迟到 "+it.late_min+" 分钟" : ""}</div></div>`;
+    }
+
+    const rec = await api(`/api/v1/records?from=${day}&to=${day}&member_id=${m.member_id}`);
+    const items = rec.items || [];
+    if(!items.length){ $("#mine-table").innerHTML = `<div class="empty">这一天没有记录</div>`; return; }
+
+    $("#mine-table").innerHTML = `<table><tr><th>时间</th><th>类型</th><th>状态</th><th></th></tr>` +
+      items.slice().reverse().map(i => {
+        const t = new Date(i.ts*1000).toLocaleTimeString("zh-CN",{hour12:false});
+        return `<tr><td>${t}${i.edited ? " ·已修正" : ""}</td>
+          <td>${i.kind === "in" ? "上班" : i.kind === "out" ? "下班" : "异常"}</td>
+          <td>${tag(i.status)}</td>
+          <td><button class="mini ghost" onclick="correct(${i.record_id})">时间不对</button></td></tr>`;
+      }).join("") + `</table>`;
+  }catch(e){ $("#err").textContent = "出错：" + (e.message || e); }
+}
+
+async function correct(recordId){
+  const t = prompt("你觉得应该是几点？格式 HH:MM", "");
+  if(!t) return;
+  try{
+    await api("/api/v1/corrections", {method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({record_id: recordId, claimed_time: t, reason: "本人反馈时间不对", submitted_by: $("#who").value})});
+    $("#err").textContent = "";
+    alert("已提交，等管理员处理。");
+  }catch(e){ $("#err").textContent = "出错：" + (e.message || e); }
+}
+
+async function doEnroll(){
+  $("#en-msg").textContent = "";
+  const name = $("#en-name").value.trim();
+  const f = $("#en-file").files[0];
+  if(!name || !f){ $("#en-msg").className = "err", $("#en-msg").textContent = "姓名和照片都要有"; return; }
+
+  const fd = new FormData();
+  fd.append("name", name);
+  fd.append("image", f);
+  try{
+    const d = await api("/api/v1/enroll", {method:"POST", body: fd});
+    $("#en-msg").className = "ok";
+    $("#en-msg").textContent = `已录入：${d.name}（工号 ${d.member_id}）。现在可以去打卡了。`;
+    $("#who").value = name;
+  }catch(e){
+    $("#en-msg").className = "err";
+    $("#en-msg").textContent = "录入失败：" + (e.message || e);
+  }
+}
+
+function goto(tab){
+  document.querySelectorAll(".tabs div").forEach(x => x.classList.toggle("on", x.dataset.tab === tab));
+  show("mine", tab === "mine"); show("enroll", tab === "enroll");
+  history.replaceState(null, "", "#" + tab);
+}
+document.querySelectorAll(".tabs div").forEach(el => el.onclick = () => goto(el.dataset.tab));
+
+$("#day").value = today();
+goto((location.hash || "#mine").slice(1));
+</script>
+</body>
+</html>

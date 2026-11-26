@@ -190,6 +190,19 @@ async def members(body: dict = Body(...)):
     return ok({"member_id": int(body["member_id"])})
 
 
+@app.get("/api/v1/members")
+async def list_members(name: str = None):
+    """人员列表；带 name 参数时按姓名模糊查，用户端用它把姓名换成工号。"""
+    sql = "SELECT member_id,name,enrolled_at,created_at FROM members"
+    args = []
+    if name:
+        sql += " WHERE name LIKE ?"
+        args.append(f"%{name}%")
+    sql += " ORDER BY member_id"
+    items = [dict(r) for r in conn().execute(sql, args).fetchall()]
+    return ok({"items": items, "count": len(items)})
+
+
 @app.post("/api/v1/heartbeat")
 async def heartbeat(body: dict = Body(...)):
     if need(body, "device_id"):
@@ -260,6 +273,30 @@ async def recognize(image: UploadFile = File(...), device_id: str = Form("cam-01
 
     return ok({"name": r["name"], "member_id": mid, "similarity": r["similarity"],
                "elapsed_ms": elapsed, "backend": r.get("backend"), **fields})
+
+
+@app.post("/api/v1/enroll")
+async def enroll(image: UploadFile = File(...), name: str = Form(...)):
+    """用户端注册：传一张脸照 + 姓名，直接进本地脸库。
+
+    正式版应该由管理员审核，现在先做通。注册成功后立刻能打卡。
+    """
+    name = name.strip()
+    if not name:
+        return bad(1001, "姓名不能为空")
+    data = await image.read()
+    if not data:
+        return bad(1001, "图片为空")
+
+    try:
+        good, msg = recog.enroll(data, name)
+    except Exception as e:
+        return bad(1005, f"注册出错：{type(e).__name__}: {e}")
+    if not good:
+        return bad(1001, msg)
+
+    mid = ensure_member(name)
+    return ok({"name": name, "member_id": mid, "msg": msg})
 
 
 # ------------------------------------------------------------------ 查询
@@ -440,6 +477,12 @@ async def export_csv(frm: str = Query(None, alias="from"), to: str = None, membe
 
 
 # ------------------------------------------------------------------ 页面
+@app.get("/me", response_class=HTMLResponse)
+async def user_page():
+    """用户端：查自己的打卡、录人脸、提纠错。"""
+    return HTMLResponse((BASE / "user.html").read_text(encoding="utf-8"))
+
+
 @app.get("/admin", response_class=HTMLResponse)
 async def admin_page():
     """管理台：概览、记录、班次、补卡/纠错。纯前端调 API，不依赖模板引擎。"""
