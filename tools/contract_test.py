@@ -174,7 +174,7 @@ def main():
         check("§6 导出", "CSV 带 UTF-8 BOM", raw[:3] == b"\xef\xbb\xbf")
         lines = raw.decode("utf-8-sig").strip().splitlines()
         check("§6 导出", "表头字段与文档一致",
-              lines[0] == "日期,工号,姓名,打卡时间,相似度,补传延迟(秒)", lines[0])
+              lines[0] == "日期,工号,姓名,打卡时间,类型,状态,相似度,补传延迟(秒)", lines[0])
         d = json.loads(get(base, "/api/v1/records?limit=100")[0])
         check("§6 导出", "CSV 行数 = 记录数 + 表头",
               len(lines) == d["data"]["total"] + 1, f"{len(lines)} 行")

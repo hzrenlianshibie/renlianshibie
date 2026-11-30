@@ -409,7 +409,8 @@ async def manual_record(body: dict = Body(...)):
 
     return ok({"record_id": fields["record_id"], "status": fields["status"],
                "duplicate": fields["duplicate"], "kind": fields["kind"],
-               "work_date": fields["work_date"], "shift": fields["shift"]})
+               "work_date": fields["work_date"], "late_min": fields["late_min"],
+               "shift": fields["shift"]})
 
 
 # ------------------------------------------------------------------ 纠错（v3 §9.4）
@@ -454,8 +455,8 @@ async def decide_correction(correction_id: int, body: dict = Body(...)):
 @app.get("/api/v1/export.csv")
 async def export_csv(frm: str = Query(None, alias="from"), to: str = None, member_id: int = None):
     lo, hi = day_range(frm, to)
-    sql = ("SELECT record_id,member_id,name,ts,received_at,similarity,mode,late_s FROM records"
-           " WHERE ts >= ? AND ts < ?")
+    sql = ("SELECT record_id,member_id,name,ts,received_at,similarity,mode,late_s,kind,status"
+           " FROM records WHERE ts >= ? AND ts < ?")
     args = [lo, hi]
     if member_id:
         sql += " AND member_id = ?"
@@ -463,11 +464,17 @@ async def export_csv(frm: str = Query(None, alias="from"), to: str = None, membe
     sql += " ORDER BY ts ASC"
     rows = conn().execute(sql, args).fetchall()
 
-    lines = ["日期,工号,姓名,打卡时间,相似度,补传延迟(秒)"]
+    kind_cn = {"in": "上班", "out": "下班", "abnormal": "异常"}
+    status_cn = {"normal": "正常", "late": "迟到", "early_leave": "早退",
+                 "missing": "漏卡", "abnormal": "异常"}
+
+    lines = ["日期,工号,姓名,打卡时间,类型,状态,相似度,补传延迟(秒)"]
     for r in rows:
-        dt = datetime.fromtimestamp(r["ts"] , CN)
+        dt = datetime.fromtimestamp(r["ts"], CN)
+        sim = "" if r["similarity"] is None else f"{r['similarity']:.3f}"
         lines.append(f"{dt:%Y-%m-%d},{r['member_id']},{r['name']},{dt:%H:%M:%S},"
-                     f"{r['similarity']:.3f},{r['late_s']}")
+                     f"{kind_cn.get(r['kind'], '')},{status_cn.get(r['status'], '')},"
+                     f"{sim},{r['late_s']}")
     body = "\r\n".join(lines) + "\r\n"
     # Excel 打开必须带 BOM，否则中文乱码
     data = ("\ufeff" + body).encode("utf-8")
