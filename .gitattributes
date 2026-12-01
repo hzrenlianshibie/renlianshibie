@@ -2,6 +2,14 @@
 *.cmd text eol=crlf
 *.bat text eol=crlf
 
+# shell 脚本必须 LF：从 Windows 传上去的 CRLF 会让 bash 报
+# "bad interpreter: /usr/bin/env bash^M"，而且报错信息看不出是换行问题
+*.sh text eol=lf
+
+# 部署配置也按 LF（Linux 上读）
+*.service text eol=lf
+*.conf  text eol=lf
+
 # 其余文本保持仓库统一，检出时按平台转换
 *.c     text
 *.h     text
