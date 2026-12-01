@@ -1,0 +1,35 @@
+[Unit]
+Description=Face attendance server (FastAPI)
+After=network.target
+
+[Service]
+Type=simple
+User=attendance
+Group=attendance
+WorkingDirectory=/opt/attendance
+
+# 数据放在 /var/lib 下，升级代码不会碰它
+Environment=ATT_DB=/var/lib/attendance/attendance.db
+Environment=FACE_DB=/var/lib/attendance/faces_db.json
+
+# 识别阈值：换摄像头必须重标。默认 0.55 只对本机摄像头有效
+Environment=RECOG_THRESHOLD=0.55
+# 人脸框小于这个宽度判 too_far，不记账
+Environment=MIN_FACE_WIDTH=110
+
+ExecStart=/opt/attendance/.venv/bin/python server/app.py
+Restart=always
+RestartSec=3
+
+# 日志走 journald：sudo journalctl -u attendance -f
+StandardOutput=journal
+StandardError=journal
+
+# 基本加固
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/var/lib/attendance
+
+[Install]
+WantedBy=multi-user.target

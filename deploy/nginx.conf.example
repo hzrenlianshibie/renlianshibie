@@ -1,0 +1,31 @@
+# 考勤服务反向代理
+# 用法：复制到 /etc/nginx/sites-available/attendance，再软链到 sites-enabled/
+# 域名换成你自己的；没用域名就删掉 server_name 那行的域名、只留 IP
+
+server {
+    listen 80;
+    server_name your-domain.com;
+
+    # 上传的是一张 JPEG，30—80 KB；给 10 MB 足够，别开太大
+    client_max_body_size 10m;
+
+    # 识别一次几十毫秒，但弱网下上传可能慢，超时给宽一点
+    proxy_connect_timeout 10s;
+    proxy_send_timeout    30s;
+    proxy_read_timeout    30s;
+
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+
+# HTTPS 不手写，交给 certbot：
+#   sudo apt install -y certbot python3-certbot-nginx
+#   sudo certbot --nginx -d your-domain.com
+# 它会自动改这个文件、配 80→443 跳转、装好自动续期。
+#
+# 注意：固件目前只支持 HTTP。上 HTTPS 之后要给固件加 TLS 和根证书，这一步还没做。
