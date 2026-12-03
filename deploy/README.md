@@ -107,8 +107,10 @@ firmware\build.cmd menuconfig      # 识别接口地址 → https://your-domain.
 firmware\build.cmd -p COM3 flash monitor
 ```
 
-> **注意**：现在固件只支持 HTTP。走 HTTPS 需要给固件加 TLS（`esp_http_client` 支持，
-> 但要给根证书），这一步还没做——**没做就得说没做**，别到现场才发现连不上。
+> **HTTPS 已支持（12/04 补上）**：地址写 `https://` 就自动挂根证书包（`esp_crt_bundle`），
+> 写 `http://` 就走明文。证书包打进了固件，换服务器不用重烧证书。
+> **限制**：自签名证书认不了——那种情况要把根证书手动编进去。
+> 另外只在编译期验证过，没有对真实 HTTPS 服务器做过联调。
 
 ## 八、备份
 
@@ -136,7 +138,7 @@ echo "0 3 * * * /usr/local/bin/attendance-backup.sh" | sudo crontab -
 - [ ] 手机用 4G 打开 `http://<公网IP>:8000/admin` 能看到管理台
 - [ ] 服务器上 `tools/faces_db.json` 是空的或者已经同步了要用的脸库
 - [ ] 备份脚本手动跑一次，确认生成了文件
-- [ ] 固件里的地址指向新服务器（并且知道 HTTPS 还没做）
+- [ ] 固件里的地址指向新服务器（https:// 会自动挂证书包）
 
 ## 常见问题
 

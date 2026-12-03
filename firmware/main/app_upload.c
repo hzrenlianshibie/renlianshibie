@@ -5,7 +5,9 @@
  *   device_id 设备编号
  * 回包：{"code":0,"data":{"name":"张三","member_id":3,"similarity":92.4}}
  *
- * 注意：这是 HTTP。上公网必须换 HTTPS（esp_http_client 支持，但要挂证书）。
+ * HTTP 和 HTTPS 都支持：地址写 https:// 就自动挂证书包（esp_crt_bundle），
+ * 写 http:// 就走明文。证书包打进了固件（约 64 KB Flash），换服务器不用重新烧证书，
+ * 但用自签名证书的服务器认不了——那种情况要手动塞根证书。
  */
 #include "app.h"
 
@@ -13,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "esp_crt_bundle.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -98,6 +101,9 @@ esp_err_t upload_frame(const uint8_t *jpeg, size_t len, recog_result_t *out)
         .method = HTTP_METHOD_POST,
         .timeout_ms = 5000,
         .buffer_size = 2048,
+        /* 只有 https:// 才挂证书包；http:// 传 NULL，少一次没必要的校验 */
+        .crt_bundle_attach = (strncmp(CONFIG_CAM_SERVER_URL, "https://", 8) == 0)
+                             ? esp_crt_bundle_attach : NULL,
     };
 
     esp_http_client_handle_t client = esp_http_client_init(&cfg);
