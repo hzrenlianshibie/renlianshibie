@@ -18,3 +18,6 @@ CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 # HTTPS：把常用根证书打进固件，换服务器不用重新烧证书
 # 代价是约 64 KB Flash，现在的分区够用
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
+# 视觉触发阈值：实测这块板在暗光下帧间噪声能到 27%，3% 会每 5 秒误触发一次
+# 35% 是实测出来的（人走近时变化 50%+），换环境要重调
+CONFIG_CAM_MOTION_RATIO=35

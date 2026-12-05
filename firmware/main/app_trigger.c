@@ -26,7 +26,7 @@ static const char *TAG = "trigger";
 #define GRID_W 40
 #define GRID_H 30
 #define GRID_N (GRID_W * GRID_H)
-#define PIX_DIFF 25        /* 单格亮度差超过它才算"变了" */
+#define PIX_DIFF 30        /* 单格亮度差超过它才算"变了" */
 
 static uint8_t s_prev[GRID_N];
 static bool    s_has_prev = false;
@@ -63,7 +63,11 @@ esp_err_t app_trigger_init(void)
     return ESP_OK;
 }
 
-/* 把一个格子对应位置的像素值取出来。不取平均，取中心点——够用，还快。 */
+/* 把一个格子对应位置的像素值取出来，并减掉整帧平均值。
+ *
+ * 为什么要减平均值：GC2145 的自动曝光明暗来回摆，整帧一起变亮变暗时，
+ * 逐格差值会全部超阈值，判成"有人"——实测就是每 5 秒误触发一次、画面变化 70%。
+ * 减掉均值之后，只剩"局部结构变化"，整帧变亮就不再误判。 */
 static void grid_of(const cam_frame_t *f, uint8_t *out)
 {
     if (!f->buf || f->width <= 0 || f->height <= 0) {
@@ -73,19 +77,50 @@ static void grid_of(const cam_frame_t *f, uint8_t *out)
     const int stride = f->rgb565 ? 2 : 1;
     const int off = f->rgb565 ? 1 : 0;
 
+    int sum = 0;
+    uint8_t raw[GRID_N];
+
+    /* 每格取 3×3 个点求平均。
+     * 单点采样在暗光下会被传感器噪声带偏——实测整帧有七成格子差值超过 25，
+     * 全是噪声，不是有人。九点平均能把噪声压掉大约三倍。 */
+    const int step_x = f->width / GRID_W / 4;
+    const int step_y = f->height / GRID_H / 4;
+
     for (int gy = 0; gy < GRID_H; gy++) {
-        int y = (gy * f->height + f->height / 2) / GRID_H;
-        if (y >= f->height) {
-            y = f->height - 1;
+        int y0 = (gy * f->height + f->height / 2) / GRID_H;
+        if (y0 >= f->height) {
+            y0 = f->height - 1;
         }
-        const uint8_t *row = f->buf + (size_t)y * f->width * stride;
         for (int gx = 0; gx < GRID_W; gx++) {
-            int x = (gx * f->width + f->width / 2) / GRID_W;
-            if (x >= f->width) {
-                x = f->width - 1;
+            int x0 = (gx * f->width + f->width / 2) / GRID_W;
+            if (x0 >= f->width) {
+                x0 = f->width - 1;
             }
-            out[gy * GRID_W + gx] = row[x * stride + off];
+
+            int acc = 0;
+            for (int dy = -1; dy <= 1; dy++) {
+                int y = y0 + dy * step_y;
+                if (y < 0) y = 0;
+                if (y >= f->height) y = f->height - 1;
+                const uint8_t *row = f->buf + (size_t)y * f->width * stride;
+                for (int dx = -1; dx <= 1; dx++) {
+                    int x = x0 + dx * step_x;
+                    if (x < 0) x = 0;
+                    if (x >= f->width) x = f->width - 1;
+                    acc += row[x * stride + off];
+                }
+            }
+
+            uint8_t v = (uint8_t)(acc / 9);
+            raw[gy * GRID_W + gx] = v;
+            sum += v;
         }
+    }
+
+    int mean = sum / GRID_N;
+    for (int i = 0; i < GRID_N; i++) {
+        int v = (int)raw[i] - mean + 128;
+        out[i] = (uint8_t)(v < 0 ? 0 : (v > 255 ? 255 : v));
     }
 }
 
