@@ -31,6 +31,7 @@ static const char *TAG = "trigger";
 static uint8_t s_prev[GRID_N];
 static bool    s_has_prev = false;
 static bool    s_button_ready = false;
+static volatile bool s_button_irq = false;   /* 中断里置位，主循环取走 */
 
 const char *app_trigger_name(trigger_src_t src)
 {
@@ -41,6 +42,15 @@ const char *app_trigger_name(trigger_src_t src)
     }
 }
 
+#if CONFIG_CAM_TRIGGER_BUTTON
+/* 中断里只做一件事：置个标志。别在里面打印、别延时。 */
+static void IRAM_ATTR button_isr(void *arg)
+{
+    (void)arg;
+    s_button_irq = true;
+}
+#endif
+
 esp_err_t app_trigger_init(void)
 {
 #if CONFIG_CAM_TRIGGER_BUTTON
@@ -49,7 +59,8 @@ esp_err_t app_trigger_init(void)
         .mode = GPIO_MODE_INPUT,
         .pull_up_en = GPIO_PULLUP_ENABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type = GPIO_INTR_DISABLE,
+        /* 下降沿中断：按下的那一下就被记住，不靠轮询去撞 */
+        .intr_type = GPIO_INTR_NEGEDGE,
     };
     esp_err_t err = gpio_config(&io);
     if (err != ESP_OK) {
@@ -57,7 +68,15 @@ esp_err_t app_trigger_init(void)
         return err;
     }
     s_button_ready = true;
-    ESP_LOGI(TAG, "按键就绪（GPIO%d，低电平有效）", BOARD_BUTTON_GPIO);
+
+    /* 装中断服务。已经装过就别重复装（会返回 ESP_ERR_INVALID_STATE）。 */
+    esp_err_t isr = gpio_install_isr_service(0);
+    if (isr != ESP_OK && isr != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(TAG, "装中断服务失败: %s，退回轮询", esp_err_to_name(isr));
+    }
+    gpio_isr_handler_add(BOARD_BUTTON_GPIO, button_isr, NULL);
+
+    ESP_LOGI(TAG, "按键就绪（GPIO%d，下降沿中断，短按也能抓到）", BOARD_BUTTON_GPIO);
 #endif
     s_has_prev = false;
     return ESP_OK;
@@ -145,6 +164,12 @@ static bool button_pressed(void)
     if (!s_button_ready) {
         return false;
     }
+    /* 主路径：中断已经记下来了。短按 50 ms 也能抓到，不用靠轮询去撞。 */
+    if (s_button_irq) {
+        s_button_irq = false;
+        return true;
+    }
+    /* 兜底：万一中断没装上，退回读电平（这时快速点按可能漏，但比完全没有强） */
     if (gpio_get_level(BOARD_BUTTON_GPIO) != 0) {
         return false;
     }
@@ -161,8 +186,17 @@ trigger_src_t app_trigger_wait(uint32_t timeout_ms)
 {
     uint8_t cur[GRID_N];
     TickType_t start = xTaskGetTickCount();
+    int last_level = gpio_get_level(BOARD_BUTTON_GPIO);
 
     for (;;) {
+        /* 引脚电平一变就记一笔。这样不管什么时候按，日志里都能看到，
+         * 不用去卡"正好在这 40 秒里按"——之前就是这么反复错过的。 */
+        int level = gpio_get_level(BOARD_BUTTON_GPIO);
+        if (level != last_level) {
+            ESP_LOGW(TAG, "按键 GPIO%d 电平 %d → %d", BOARD_BUTTON_GPIO, last_level, level);
+            last_level = level;
+        }
+
         if (button_pressed()) {
             ESP_LOGI(TAG, "按键触发");
             return TRIGGER_BUTTON;
