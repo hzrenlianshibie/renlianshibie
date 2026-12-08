@@ -34,3 +34,10 @@ firmware/sdkconfig.old
 
 # 鏂囨。娓叉煋棰勮锛堜复鏃讹級
 .dsh-office-*
+
+# 人脸特征库含生物特征，不进仓库；每人机器上自己生成
+tools/faces_db.json
+!tools/faces_db.example.json
+
+# 交接包是临时产物
+handover/

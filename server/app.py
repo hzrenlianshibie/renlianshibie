@@ -246,6 +246,19 @@ async def recognize(image: UploadFile = File(...), device_id: str = Form("cam-01
     if not data:
         return bad(1001, "图片为空")
 
+    # 调试用：SAVE_FRAMES=1 时把收到的图存下来，用来判断"是没脸还是图坏了"。
+    # 正式环境不要开，一帧 30 KB，开一天能写满盘。
+    if os.environ.get("SAVE_FRAMES") == "1":
+        try:
+            dbg = BASE.parent / "outputs" / "debug"
+            dbg.mkdir(parents=True, exist_ok=True)
+            keep = sorted(dbg.glob("frame_*.jpg"))
+            for old in keep[:-20]:          # 只留最近 20 张
+                old.unlink(missing_ok=True)
+            (dbg / f"frame_{int(time.time()*1000)}.jpg").write_bytes(data)
+        except Exception as e:
+            print(f"[debug] 存图失败: {e}")
+
     t0 = time.time()
     try:
         r = recog.recognize(data)
