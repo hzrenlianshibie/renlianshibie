@@ -181,6 +181,21 @@ def day_state(c, member_id, work_date, shift):
     return status, late_min, early_min, missing
 
 
+def prev_day(work_date):
+    d = datetime.strptime(work_date, "%Y-%m-%d").replace(tzinfo=CN) - timedelta(days=1)
+    return d.strftime("%Y-%m-%d")
+
+
+def has_in_without_out(c, member_id, work_date):
+    """这一天是不是"打了上班、还没打下班"。跨天归属要用它判断。"""
+    rows = c.execute(
+        "SELECT kind FROM records WHERE member_id=? AND work_date=? AND kind IN ('in','out')",
+        (member_id, work_date),
+    ).fetchall()
+    kinds = {r["kind"] for r in rows}
+    return "in" in kinds and "out" not in kinds
+
+
 # ------------------------------------------------------------------ 对外入口
 def record(c, member_id, name, ts, similarity=None, source="device",
            device_id="cam-01", operator=None, reason=None):
@@ -196,6 +211,15 @@ def record(c, member_id, name, ts, similarity=None, source="device",
     work_date = work_date_of(ts)
     shift = get_shift(c, member_id, work_date)
     kind = classify(ts, work_date, shift)
+
+    # 跨天归属（契约 §9.1）：凌晨 00:00—06:00 的卡，如果前一天打了上班没打下班，
+    # 这张卡算前一天的"下班"，否则夜班的人天天都是漏卡。
+    if minutes_since_start(ts, work_date) < 6 * 60 and kind != "in":
+        yday = prev_day(work_date)
+        if has_in_without_out(c, member_id, yday):
+            work_date = yday
+            shift = get_shift(c, member_id, yday)
+            kind = "out"
 
     existing = c.execute(
         "SELECT record_id, ts FROM records WHERE member_id=? AND work_date=? AND kind=?",
