@@ -1,11 +1,12 @@
 /* WiFi 连接（STA 模式）。
  *
- * 账号密码在 menuconfig 里填：idf.py menuconfig -> 考勤机配置
+ * 账号密码优先用 NVS 里存的（配置页可改），没有就用 menuconfig 的默认值。
  */
 #include "app.h"
 
 #include <stdio.h>
 
+#include "app_config.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_netif.h"
@@ -59,15 +60,15 @@ esp_err_t wifi_connect(void)
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &on_event, NULL));
 
     wifi_config_t wifi_cfg = {0};
-    snprintf((char *)wifi_cfg.sta.ssid, sizeof(wifi_cfg.sta.ssid), "%s", CONFIG_CAM_WIFI_SSID);
-    snprintf((char *)wifi_cfg.sta.password, sizeof(wifi_cfg.sta.password), "%s", CONFIG_CAM_WIFI_PASSWORD);
+    snprintf((char *)wifi_cfg.sta.ssid, sizeof(wifi_cfg.sta.ssid), "%s", app_config_ssid());
+    snprintf((char *)wifi_cfg.sta.password, sizeof(wifi_cfg.sta.password), "%s", app_config_pass());
     wifi_cfg.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
 
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_cfg));
     ESP_ERROR_CHECK(esp_wifi_start());
 
-    ESP_LOGI(TAG, "正在连 %s ...", CONFIG_CAM_WIFI_SSID);
+    ESP_LOGI(TAG, "正在连 %s ...", app_config_ssid());
     EventBits_t bits = xEventGroupWaitBits(s_events, WIFI_CONNECTED_BIT | WIFI_FAIL_BIT,
                                            pdFALSE, pdFALSE, pdMS_TO_TICKS(30000));
     if (bits & WIFI_CONNECTED_BIT) {

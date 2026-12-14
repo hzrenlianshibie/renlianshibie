@@ -20,7 +20,9 @@
 
 #include "app.h"
 #include "app_display.h"
+#include "app_config.h"
 #include "app_queue.h"
+#include "app_setup.h"
 #include "app_trigger.h"
 #include "esp_chip_info.h"
 #include "esp_flash.h"
@@ -85,6 +87,10 @@ void app_main(void)
     app_display_init();            /* 失败不致命，只是没有屏可看 */
     app_display_show(DISP_BOOT, "正在连接", CONFIG_CAM_DEVICE_ID);
 
+    /* 运行时配置：NVS 里有就用 NVS，没有就用 menuconfig 的默认值。
+     * 之后改服务器地址不用重烧，手机打开 http://<板子IP>:8080 改。 */
+    app_config_init();
+
     if (app_cam_init() != ESP_OK) {
         ESP_LOGE(TAG, "摄像头起不来。先看 docs/上板调试.md 的排错表，别急着改代码。");
         app_display_show(DISP_UNKNOWN, "摄像头异常", "查排线与引脚");
@@ -105,6 +111,9 @@ void app_main(void)
 
     ESP_LOGI(TAG, "准备就绪。RSSI = %d dBm，等触发中...", wifi_rssi());
     app_display_show(DISP_WAIT, "可以打卡了", NULL);
+
+    /* 连上网再开配置页，否则没有 IP 可访问 */
+    app_setup_start();
 
     int ok = 0, fail = 0, skipped = 0, consecutive_err = 0;
 

@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "app_config.h"
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
@@ -97,12 +98,12 @@ esp_err_t upload_frame(const uint8_t *jpeg, size_t len, recog_result_t *out)
              "multipart/form-data; boundary=%s", BOUNDARY);
 
     esp_http_client_config_t cfg = {
-        .url = CONFIG_CAM_SERVER_URL,
+        .url = app_config_url(),
         .method = HTTP_METHOD_POST,
         .timeout_ms = 5000,
         .buffer_size = 2048,
         /* 只有 https:// 才挂证书包；http:// 传 NULL，少一次没必要的校验 */
-        .crt_bundle_attach = (strncmp(CONFIG_CAM_SERVER_URL, "https://", 8) == 0)
+        .crt_bundle_attach = (strncmp(app_config_url(), "https://", 8) == 0)
                              ? esp_crt_bundle_attach : NULL,
     };
 
@@ -117,7 +118,7 @@ esp_err_t upload_frame(const uint8_t *jpeg, size_t len, recog_result_t *out)
 
     if (esp_http_client_open(client, head_len + len + tail_len) != ESP_OK) {
         ESP_LOGE(TAG, "连不上 %s（查：服务器地址对不对、服务端是不是在跑、"
-                      "设备这个 WiFi 能不能出网）", CONFIG_CAM_SERVER_URL);
+                      "设备这个 WiFi 能不能出网）", app_config_url());
         esp_http_client_cleanup(client);
         return ESP_FAIL;
     }

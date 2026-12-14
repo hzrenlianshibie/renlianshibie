@@ -13,11 +13,12 @@ menu "考勤机配置"
 
     config CAM_SERVER_URL
         string "识别接口地址"
-        default "http://192.168.1.100:8000/api/v1/recognize"
+        default "https://redspiderbc.cn/renlianshibie/api/v1/recognize"
         help
-            填到 /api/v1/recognize 为止。
+            填到 /api/v1/recognize 为止。这只是**首次开机**的默认值，
+            之后改地址不用重烧：连上 WiFi 后手机打开 http://<板子IP>:8080 改即可。
             局域网：http://<电脑IP>:8000/api/v1/recognize
-            公网：https://<域名>/api/v1/recognize（需要改代码支持 TLS）
+            公网：https://<域名>/api/v1/recognize（已支持 TLS，根证书包已编进固件）
 
     config CAM_DEVICE_ID
         string "设备编号"
